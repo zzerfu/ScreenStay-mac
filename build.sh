@@ -48,6 +48,7 @@ COMMON_FLAGS=(
     -framework AppKit
     -framework Foundation
     -framework CoreAudio
+    -framework CoreServices
     -framework IOKit
     -framework ServiceManagement
 )
