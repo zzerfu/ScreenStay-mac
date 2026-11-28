@@ -5,28 +5,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum Keys {
         static let enabled = "enabled"
         static let nowPlayingOnly = "nowPlayingOnly"
+        static let agentDetectionEnabled = "agentDetectionEnabled"
+        static let agentPowerPolicy = "agentPowerPolicy"
     }
 
     private let defaults = UserDefaults.standard
     private let power = PowerController()
     private let monitor = MediaMonitor()
+    private let agentMonitor = AgentMonitor()
+    private let hookInstaller = AgentHookInstaller()
     private let loginItem = LoginItemManager()
     private let sleepBlockerMonitor = SleepBlockerMonitor()
 
     private var statusItem: NSStatusItem!
     private let menu = NSMenu()
+    private let agentSubmenu = NSMenu()
     private var statusTitleItem: NSMenuItem!
     private var statusDetailItem: NSMenuItem!
     private var blockerHeaderItem: NSMenuItem!
     private var blockerItems: [NSMenuItem] = []
     private var enabledItem: NSMenuItem!
     private var nowPlayingOnlyItem: NSMenuItem!
+    private var agentDetectionItem: NSMenuItem!
+    private var agentSubmenuItem: NSMenuItem!
     private var loginItemMenuItem: NSMenuItem!
     private var approvalItem: NSMenuItem!
 
     private var enabled = true
     private var nowPlayingOnly = true
+    private var agentDetectionEnabled = true
+    private var agentPowerPolicy: AgentPowerPolicy = .displayAndSystem
     private var mediaState = MediaState()
+    private var agentState = AgentMonitorState()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -47,6 +57,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         monitor.nowPlayingOnly = nowPlayingOnly
 
+        if defaults.object(forKey: Keys.agentDetectionEnabled) != nil {
+            agentDetectionEnabled = defaults.bool(forKey: Keys.agentDetectionEnabled)
+        } else {
+            agentDetectionEnabled = true
+            defaults.set(true, forKey: Keys.agentDetectionEnabled)
+        }
+
+        if let rawPolicy = defaults.string(forKey: Keys.agentPowerPolicy),
+           let parsedPolicy = AgentPowerPolicy(rawValue: rawPolicy) {
+            agentPowerPolicy = parsedPolicy
+        } else {
+            agentPowerPolicy = .displayAndSystem
+            defaults.set(agentPowerPolicy.rawValue, forKey: Keys.agentPowerPolicy)
+        }
+
         configureStatusItem()
         configureMenu()
 
@@ -55,12 +80,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.mediaState = state
             self.applyState()
         }
+        agentMonitor.onUpdate = { [weak self] state in
+            guard let self else { return }
+            self.agentState = state
+            self.applyState()
+        }
+
         monitor.start()
+        if agentDetectionEnabled {
+            agentMonitor.start()
+        }
         applyState()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         monitor.stop()
+        agentMonitor.stop()
         power.release()
     }
 
@@ -123,7 +158,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.image = dimmed(symbol)
         }
 
-        if let dotColor = statusDotColor {
+        let decision = evaluateDecision()
+
+        if let dotColor = color(for: decision.dotTone) {
             let dot = NSAttributedString(
                 string: " ●",
                 attributes: [
@@ -137,14 +174,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.attributedTitle = NSAttributedString(string: "")
         }
 
-        button.toolTip = tooltipText
-        button.setAccessibilityLabel(tooltipText)
+        button.toolTip = decision.tooltipText
+        button.setAccessibilityLabel(decision.tooltipText)
     }
 
-    private var statusDotColor: NSColor? {
-        guard enabled else { return nil }
-        guard mediaState.isPlaying else { return nil }
-        return power.isHeld ? .systemGreen : .systemOrange
+    private func color(for tone: StatusDotTone?) -> NSColor? {
+        switch tone {
+        case .green:
+            return .systemGreen
+        case .blue:
+            return .systemBlue
+        case .orange:
+            return .systemOrange
+        case nil:
+            return nil
+        }
     }
 
     private func dimmed(_ image: NSImage) -> NSImage {
@@ -157,25 +201,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return result
     }
 
-    private var tooltipText: String {
-        let status: String
-        if !enabled {
-            status = "已关闭，不会阻止屏幕休眠"
-        } else if mediaState.isPlaying {
-            if power.isHeld {
-                let source = mediaState.source ?? "媒体"
-                status = "正在播放 \(source)，屏幕保持常亮"
-            } else {
-                status = "检测到媒体播放，但无法阻止屏幕休眠"
-            }
-        } else if nowPlayingOnly {
-            status = monitor.isNowPlayingAvailable
-                ? "等待系统播放列表中的媒体"
-                : "系统播放列表不可用"
-        } else {
-            status = "等待音乐或视频播放"
-        }
-        return "ScreenStay：\(status)（单击开关，右键菜单）"
+    private func evaluateDecision() -> KeepAwakeDecision {
+        KeepAwakeCoordinator.evaluate(
+            enabled: enabled,
+            nowPlayingOnly: nowPlayingOnly,
+            isNowPlayingAvailable: monitor.isNowPlayingAvailable,
+            mediaState: mediaState,
+            agentDetectionEnabled: agentDetectionEnabled,
+            agentPowerPolicy: agentPowerPolicy,
+            agentState: agentState,
+            powerMode: power.currentMode,
+            powerError: power.lastError
+        )
     }
 
     // MARK: - Menu
@@ -202,6 +239,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         nowPlayingOnlyItem.target = self
         nowPlayingOnlyItem.toolTip = "开启后只响应 macOS 右上角播放列表中的媒体，忽略提示音"
+
+        agentDetectionItem = NSMenuItem(
+            title: "检测 AI Agent 任务",
+            action: #selector(toggleAgentDetection(_:)),
+            keyEquivalent: ""
+        )
+        agentDetectionItem.target = self
+        agentDetectionItem.toolTip = "检测到 AI Agent 正在执行任务时保持不熄屏，结束后自动交还系统"
+
+        agentSubmenu.autoenablesItems = false
+        agentSubmenuItem = NSMenuItem(
+            title: "AI Agent 接入管理",
+            action: nil,
+            keyEquivalent: ""
+        )
+        agentSubmenuItem.submenu = agentSubmenu
 
         loginItemMenuItem = NSMenuItem(
             title: "开机自动启动",
@@ -237,6 +290,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(enabledItem)
         menu.addItem(nowPlayingOnlyItem)
+        menu.addItem(agentDetectionItem)
+        menu.addItem(agentSubmenuItem)
         menu.addItem(loginItemMenuItem)
         menu.addItem(approvalItem)
         menu.addItem(.separator())
@@ -254,43 +309,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refreshMenu() {
-        let title: String
-        let detail: String
-
-        if !enabled {
-            title = "ScreenStay 已关闭"
-            detail = mediaState.isPlaying
-                ? "检测到媒体播放，但开关已关闭"
-                : "不会阻止屏幕休眠"
-        } else if mediaState.isPlaying {
-            let source = mediaState.source ?? "媒体"
-            title = "正在播放 · \(shortened(source))"
-            if power.isHeld {
-                detail = "屏幕保持常亮"
-            } else if let error = power.lastError {
-                detail = "无法阻止休眠：\(shortened(error, maxLength: 28))"
-            } else {
-                detail = "正在保持屏幕常亮…"
-            }
-        } else {
-            title = "等待媒体播放"
-            if nowPlayingOnly {
-                detail = monitor.isNowPlayingAvailable
-                    ? "仅响应系统播放列表中的媒体"
-                    : "系统播放列表不可用，可关闭严格模式"
-            } else {
-                detail = "播放音乐或视频时自动保持亮屏"
-            }
-        }
+        let decision = evaluateDecision()
 
         statusTitleItem.attributedTitle = NSAttributedString(
-            string: title,
+            string: decision.menuTitle,
             attributes: [
                 .font: NSFont.systemFont(ofSize: 12, weight: .semibold)
             ]
         )
         statusDetailItem.attributedTitle = NSAttributedString(
-            string: detail,
+            string: decision.menuDetail,
             attributes: [
                 .font: NSFont.systemFont(ofSize: 11),
                 .foregroundColor: NSColor.secondaryLabelColor
@@ -299,6 +327,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         enabledItem.state = enabled ? .on : .off
         nowPlayingOnlyItem.state = nowPlayingOnly ? .on : .off
+        agentDetectionItem.state = agentDetectionEnabled ? .on : .off
 
         let loginOn = loginItem.isOn
         loginItemMenuItem.state = loginOn ? .on : .off
@@ -307,8 +336,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             : "开机自动启动"
         approvalItem.isHidden = loginItem.status != .requiresApproval
 
+        refreshAgentSubmenu()
         refreshBlockerItems()
         updateStatusItem()
+    }
+
+    private func refreshAgentSubmenu() {
+        agentSubmenu.removeAllItems()
+
+        let activeCounts = Dictionary(grouping: agentState.activeSessions, by: \.agent)
+            .mapValues(\.count)
+
+        for status in hookInstaller.allStatuses() {
+            let suffix: String
+            if let runningCount = activeCounts[status.agent], runningCount > 0 {
+                suffix = runningCount > 1 ? "运行中 · \(runningCount)" : "运行中"
+            } else {
+                suffix = status.modeDescription
+            }
+
+            let item = NSMenuItem(
+                title: "\(status.agent.displayName)（\(suffix)）",
+                action: #selector(toggleAgentHook(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = status.agent.rawValue
+            item.toolTip = status.configPath
+            item.state = status.hookInstalled
+                ? .on
+                : (status.sessionLogAvailable ? .mixed : .off)
+            agentSubmenu.addItem(item)
+        }
+
+        agentSubmenu.addItem(.separator())
+
+        let installAllItem = NSMenuItem(
+            title: "一键接入已检测到的 Agent",
+            action: #selector(installAllDetectedAgents(_:)),
+            keyEquivalent: ""
+        )
+        installAllItem.target = self
+        agentSubmenu.addItem(installAllItem)
+
+        let uninstallAllItem = NSMenuItem(
+            title: "移除全部 ScreenStay Hook",
+            action: #selector(uninstallAllAgents(_:)),
+            keyEquivalent: ""
+        )
+        uninstallAllItem.target = self
+        agentSubmenu.addItem(uninstallAllItem)
+
+        agentSubmenu.addItem(.separator())
+
+        let displayPolicyItem = NSMenuItem(
+            title: "Agent 运行时保持屏幕常亮",
+            action: #selector(setAgentPolicyDisplayAndSystem(_:)),
+            keyEquivalent: ""
+        )
+        displayPolicyItem.target = self
+        displayPolicyItem.state = agentPowerPolicy == .displayAndSystem ? .on : .off
+        agentSubmenu.addItem(displayPolicyItem)
+
+        let systemOnlyPolicyItem = NSMenuItem(
+            title: "Agent 运行时仅防休眠（允许熄屏）",
+            action: #selector(setAgentPolicySystemOnly(_:)),
+            keyEquivalent: ""
+        )
+        systemOnlyPolicyItem.target = self
+        systemOnlyPolicyItem.state = agentPowerPolicy == .systemOnly ? .on : .off
+        agentSubmenu.addItem(systemOnlyPolicyItem)
     }
 
     /// Rebuilds the "other apps affecting display sleep" section. The list is
@@ -360,15 +457,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func shortened(_ text: String, maxLength: Int = 18) -> String {
-        guard text.count > maxLength else { return text }
-        return String(text.prefix(maxLength)) + "…"
-    }
-
     // MARK: - State
 
     private func applyState() {
-        power.apply(shouldHold: enabled && mediaState.isPlaying)
+        let decision = evaluateDecision()
+        power.apply(mode: decision.desiredMode, reason: decision.assertionReason)
         refreshMenu()
     }
 
@@ -382,6 +475,110 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         nowPlayingOnly.toggle()
         defaults.set(nowPlayingOnly, forKey: Keys.nowPlayingOnly)
         monitor.nowPlayingOnly = nowPlayingOnly
+        applyState()
+    }
+
+    @objc private func toggleAgentDetection(_ sender: Any?) {
+        agentDetectionEnabled.toggle()
+        defaults.set(agentDetectionEnabled, forKey: Keys.agentDetectionEnabled)
+        if agentDetectionEnabled {
+            agentMonitor.start()
+        } else {
+            agentMonitor.stop()
+            agentState = AgentMonitorState()
+        }
+        applyState()
+    }
+
+    @objc private func toggleAgentHook(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let agent = AgentKind(rawValue: raw) else {
+            return
+        }
+
+        let status = hookInstaller.status(for: agent)
+        do {
+            if status.hookInstalled {
+                _ = try hookInstaller.uninstall(agent: agent)
+            } else {
+                let result = try hookInstaller.install(agent: agent)
+                if let snippet = result.yamlSnippet {
+                    showDeepSeekSnippetAlert(configPath: result.configPath, snippet: snippet)
+                }
+            }
+            refreshMenu()
+        } catch {
+            showAgentHookError(agent: agent, error: error)
+        }
+    }
+
+    @objc private func installAllDetectedAgents(_ sender: Any?) {
+        let result = hookInstaller.installAllDetected()
+        refreshMenu()
+
+        if !result.errors.isEmpty {
+            let details = result.errors
+                .map { "\($0.0.displayName)：\($0.1.localizedDescription)" }
+                .joined(separator: "\n")
+            showAlert(
+                style: .warning,
+                title: "部分 Agent Hook 接入失败",
+                message: details
+            )
+            return
+        }
+
+        if result.installed.isEmpty {
+            showAlert(
+                style: .informational,
+                title: "未检测到支持的 Agent",
+                message: "未在本机检测到需要写入 Hook 的 Agent；你仍可直接在子菜单中选择单项配置。"
+            )
+        } else if let dsh = result.installed.first(where: { $0.agent == .deepseekHarness }),
+                  let snippet = dsh.yamlSnippet {
+            let names = result.installed.map { $0.agent.displayName }.joined(separator: "、")
+            showDeepSeekSnippetAlert(
+                configPath: dsh.configPath,
+                snippet: snippet,
+                summaryPrefix: "已接入：\(names)\n\n"
+            )
+        } else {
+            let names = result.installed.map { $0.agent.displayName }.joined(separator: "、")
+            showAlert(
+                style: .informational,
+                title: "已完成 Agent Hook 接入",
+                message: "已写入以下 Agent 配置（原文件均已自动保留 .screenstay.bak 备份）：\n\(names)"
+            )
+        }
+    }
+
+    @objc private func uninstallAllAgents(_ sender: Any?) {
+        let result = hookInstaller.uninstallAll()
+        refreshMenu()
+        if !result.errors.isEmpty {
+            let details = result.errors
+                .map { "\($0.0.displayName)：\($0.1.localizedDescription)" }
+                .joined(separator: "\n")
+            showAlert(
+                style: .warning,
+                title: "部分 Hook 移除失败",
+                message: details
+            )
+        }
+    }
+
+    @objc private func setAgentPolicyDisplayAndSystem(_ sender: Any?) {
+        updateAgentPowerPolicy(.displayAndSystem)
+    }
+
+    @objc private func setAgentPolicySystemOnly(_ sender: Any?) {
+        updateAgentPowerPolicy(.systemOnly)
+    }
+
+    private func updateAgentPowerPolicy(_ policy: AgentPowerPolicy) {
+        guard agentPowerPolicy != policy else { return }
+        agentPowerPolicy = policy
+        defaults.set(policy.rawValue, forKey: Keys.agentPowerPolicy)
         applyState()
     }
 
@@ -423,15 +620,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showLoginError(_ error: Error) {
+        showAlert(
+            style: .warning,
+            title: "无法设置开机自启",
+            message: """
+            \(error.localizedDescription)
+
+            如果仍然失败，请先把 ScreenStay 拖到“应用程序”文件夹，再重新打开开关。
+            """
+        )
+    }
+
+    private func showAgentHookError(agent: AgentKind, error: Error) {
+        showAlert(
+            style: .warning,
+            title: "无法配置 \(agent.displayName) Hook",
+            message: error.localizedDescription
+        )
+    }
+
+    private func showDeepSeekSnippetAlert(
+        configPath: String,
+        snippet: String,
+        summaryPrefix: String = ""
+    ) {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "无法设置开机自启"
+        alert.alertStyle = .informational
+        alert.messageText = "DeepSeek Harness Hook 已生成"
         alert.informativeText = """
-        \(error.localizedDescription)
+        \(summaryPrefix)ScreenStay 已默认通过 ~/.dsh/sessions/ 零配置监听 DeepSeek Harness。
+        如需更精确的 Hook 事件，已生成独立配置文件：
+        \(configPath)
 
-        如果仍然失败，请先把 ScreenStay 拖到“应用程序”文件夹，再重新打开开关。
+        请将以下片段添加到对应 profile 的 cordis.patch.yml：
+        \(snippet)
         """
+        alert.addButton(withTitle: "复制 YAML 片段")
+        alert.addButton(withTitle: "好")
+        if alert.runModal() == .alertFirstButtonReturn {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(snippet, forType: .string)
+        }
+    }
+
+    private func showAlert(style: NSAlert.Style, title: String, message: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = style
+        alert.messageText = title
+        alert.informativeText = message
         alert.addButton(withTitle: "好")
         alert.runModal()
     }
@@ -440,9 +678,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.activate(ignoringOtherApps: true)
         let version = Bundle.main.object(
             forInfoDictionaryKey: "CFBundleShortVersionString"
-        ) as? String ?? "1.2.3"
+        ) as? String ?? "1.3.0"
         let credits = NSAttributedString(
-            string: "播放音乐或视频时自动阻止屏幕休眠。\n点击菜单栏图标即可随时开关。",
+            string: "播放音乐、视频或执行 AI Agent 任务时自动阻止屏幕休眠。\n点击菜单栏图标即可随时开关。",
             attributes: [
                 .font: NSFont.systemFont(ofSize: 11),
                 .foregroundColor: NSColor.secondaryLabelColor
@@ -456,6 +694,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func quit(_ sender: Any?) {
+        monitor.stop()
+        agentMonitor.stop()
         power.release()
         NSApp.terminate(nil)
     }

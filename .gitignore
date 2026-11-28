@@ -5,7 +5,10 @@ DerivedData/
 .web-backup-*/
 ScreenStay.app/
 ._*
+
+# Product pages (server deploy only)
 index.html
 readme.html
 changelog.html
 docs.css
+download-config.js

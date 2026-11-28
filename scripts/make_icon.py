@@ -4,6 +4,7 @@
 Matches the product web palette (paper / sage / ink).
 Applies a flush continuous-corner alpha mask so Finder previews look
 rounded like macOS Dock icons; no large inset tile margin.
+The monitor screen is geometrically centered on the canvas; the stand hangs below.
 """
 
 from __future__ import annotations
@@ -68,10 +69,18 @@ def draw_icon() -> Image.Image:
     gd.ellipse((SIZE * 0.45, SIZE * 0.55, SIZE * 1.2, SIZE * 1.25), fill=(*LINE, 100))
     face.alpha_composite(glow.filter(ImageFilter.GaussianBlur(int(80 * SCALE))))
 
-    left = int(130 * SCALE)
-    top = int(155 * SCALE)
-    right = int(894 * SCALE)
-    bottom = int(655 * SCALE)
+    # Screen rectangle centered on the canvas; stand hangs below.
+    mon_w = int(720 * SCALE)
+    mon_h = int(460 * SCALE)
+    left = (SIZE - mon_w) // 2
+    right = left + mon_w
+    top = (SIZE - mon_h) // 2
+    bottom = top + mon_h
+    # Optical nudge: play triangle reads left-heavy.
+    optical_x = int(6 * SCALE)
+    left += optical_x
+    right += optical_x
+
     stroke = int(34 * SCALE)
     display_radius = int(60 * SCALE)
     outline = (*INK, 255)
@@ -79,14 +88,24 @@ def draw_icon() -> Image.Image:
     shadow = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
     sd = ImageDraw.Draw(shadow)
     sd.rounded_rectangle(
-        (left + int(20 * SCALE), top + int(30 * SCALE), right + int(12 * SCALE), bottom + int(40 * SCALE)),
+        (
+            left + int(20 * SCALE),
+            top + int(30 * SCALE),
+            right + int(12 * SCALE),
+            bottom + int(40 * SCALE),
+        ),
         radius=display_radius,
-        fill=(36, 59, 52, 30),
+        fill=(36, 59, 52, 28),
     )
     face.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(int(26 * SCALE))))
 
     draw = ImageDraw.Draw(face)
-    draw.rounded_rectangle((left, top, right, bottom), radius=display_radius, outline=outline, width=stroke)
+    draw.rounded_rectangle(
+        (left, top, right, bottom),
+        radius=display_radius,
+        outline=outline,
+        width=stroke,
+    )
 
     inner = int(38 * SCALE)
     draw.rounded_rectangle(
@@ -104,25 +123,29 @@ def draw_icon() -> Image.Image:
     face.alpha_composite(wash)
 
     stem_width = int(62 * SCALE)
+    stem_overlap = int(2 * SCALE)
+    stem_h = int(58 * SCALE)
+    base_h = int(48 * SCALE)
+    stem_top = bottom - stem_overlap
+    stem_bottom = stem_top + stem_h
+    cx = (left + right) // 2
     draw = ImageDraw.Draw(face)
     draw.rounded_rectangle(
-        (
-            SIZE // 2 - stem_width // 2,
-            bottom - int(2 * SCALE),
-            SIZE // 2 + stem_width // 2,
-            int(735 * SCALE),
-        ),
+        (cx - stem_width // 2, stem_top, cx + stem_width // 2, stem_bottom),
         radius=int(14 * SCALE),
         fill=outline,
     )
+    base_w = int(340 * SCALE)
+    base_top = stem_bottom - int(12 * SCALE)
+    base_bottom = base_top + base_h
     draw.rounded_rectangle(
-        (int(330 * SCALE), int(720 * SCALE), int(694 * SCALE), int(778 * SCALE)),
+        (cx - base_w // 2, base_top, cx + base_w // 2, base_bottom),
         radius=int(22 * SCALE),
         fill=outline,
     )
 
-    center = (SIZE // 2, int(405 * SCALE))
-    play_radius = int(155 * SCALE)
+    center = (cx, (top + bottom) // 2)
+    play_radius = int(148 * SCALE)
     play_layer = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
     pd = ImageDraw.Draw(play_layer)
     pd.ellipse(
@@ -138,17 +161,18 @@ def draw_icon() -> Image.Image:
     face.alpha_composite(play_layer)
 
     draw = ImageDraw.Draw(face)
-    tri_left = center[0] - int(46 * SCALE)
-    tri_right = center[0] + int(76 * SCALE)
-    tri_top = center[1] - int(80 * SCALE)
-    tri_bottom = center[1] + int(80 * SCALE)
+    tri_cx = center[0] + int(8 * SCALE)
+    tri_left = tri_cx - int(46 * SCALE)
+    tri_right = tri_cx + int(72 * SCALE)
+    tri_top = center[1] - int(76 * SCALE)
+    tri_bottom = center[1] + int(76 * SCALE)
     draw.polygon(
         [(tri_left, tri_top), (tri_left, tri_bottom), (tri_right, center[1])],
         fill=(*PAPER_SOFT, 255),
     )
 
-    dot_center = (int(820 * SCALE), int(220 * SCALE))
-    dot_radius = int(24 * SCALE)
+    dot_center = (right - int(70 * SCALE), top + int(62 * SCALE))
+    dot_radius = int(22 * SCALE)
     draw.ellipse(
         (
             dot_center[0] - dot_radius,
