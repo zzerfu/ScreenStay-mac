@@ -91,6 +91,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             agentMonitor.start()
         }
         applyState()
+
+        let staleAgents = hookInstaller.agentsNeedingHookRepair()
+        if !staleAgents.isEmpty {
+            DispatchQueue.main.async { [weak self] in
+                self?.promptRepairStaleHooks(agents: staleAgents)
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -363,13 +370,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.target = self
             item.representedObject = status.agent.rawValue
             item.toolTip = status.configPath
-            item.state = status.hookInstalled
-                ? .on
-                : (status.sessionLogAvailable ? .mixed : .off)
+            item.isEnabled = status.detected || status.hookInstalled
+            if status.hookNeedsRepair {
+                item.state = .mixed
+            } else if status.hookInstalled {
+                item.state = .on
+            } else if status.sessionLogAvailable {
+                item.state = .mixed
+            } else {
+                item.state = .off
+            }
             agentSubmenu.addItem(item)
         }
 
         agentSubmenu.addItem(.separator())
+
+        let staleCount = hookInstaller.agentsNeedingHookRepair().count
+        if staleCount > 0 {
+            let repairItem = NSMenuItem(
+                title: "修复失效的 Hook 路径（\(staleCount)）",
+                action: #selector(repairStaleAgentHooks(_:)),
+                keyEquivalent: ""
+            )
+            repairItem.target = self
+            agentSubmenu.addItem(repairItem)
+        }
 
         let installAllItem = NSMenuItem(
             title: "一键接入已检测到的 Agent",
@@ -498,7 +523,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let status = hookInstaller.status(for: agent)
         do {
-            if status.hookInstalled {
+            if status.hookInstalled && !status.hookNeedsRepair {
                 _ = try hookInstaller.uninstall(agent: agent)
             } else {
                 let result = try hookInstaller.install(agent: agent)
@@ -509,6 +534,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             refreshMenu()
         } catch {
             showAgentHookError(agent: agent, error: error)
+        }
+    }
+
+    @objc private func repairStaleAgentHooks(_ sender: Any?) {
+        let outcome = hookInstaller.repairStaleHooks()
+        refreshMenu()
+
+        if !outcome.errors.isEmpty {
+            let details = outcome.errors
+                .map { "\($0.0.displayName)：\($0.1.localizedDescription)" }
+                .joined(separator: "\n")
+            showAlert(
+                style: .warning,
+                title: "部分 Hook 修复失败",
+                message: details
+            )
+            return
+        }
+
+        if !outcome.repaired.isEmpty {
+            let names = outcome.repaired.map { $0.agent.displayName }.joined(separator: "、")
+            showAlert(
+                style: .informational,
+                title: "已修复 Agent Hook 路径",
+                message: "已将以下 Agent 的 Hook 路径更新为当前位置：\n\(names)"
+            )
         }
     }
 
@@ -674,11 +725,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.runModal()
     }
 
+    private func promptRepairStaleHooks(agents: [AgentKind]) {
+        let names = agents.map(\.displayName).joined(separator: "、")
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "检测到 AI Agent Hook 路径已失效"
+        alert.informativeText = """
+        以下 Agent 已接入的 ScreenStay 路径不再指向当前运行的应用（可能因为移动或更新了 App 位置）：
+        \(names)
+
+        是否立即一键更新它们的 Hook 路径？
+        """
+        alert.addButton(withTitle: "一键修复接入")
+        alert.addButton(withTitle: "稍后")
+        if alert.runModal() == .alertFirstButtonReturn {
+            repairStaleAgentHooks(nil)
+        }
+    }
+
     @objc private func showAbout(_ sender: Any?) {
         NSApp.activate(ignoringOtherApps: true)
-        let version = Bundle.main.object(
-            forInfoDictionaryKey: "CFBundleShortVersionString"
-        ) as? String ?? "1.3.0"
+        let version = AppVersion.shortVersion
         let credits = NSAttributedString(
             string: "播放音乐、视频或执行 AI Agent 任务时自动阻止屏幕休眠。\n点击菜单栏图标即可随时开关。",
             attributes: [

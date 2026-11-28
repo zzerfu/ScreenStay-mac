@@ -45,7 +45,7 @@ enum KeepAwakeCoordinator {
             mediaActive: mediaActive,
             mediaSource: mediaState.source,
             agentActive: agentActive,
-            agentSummary: agentState.summaryText
+            agentSummary: agentState.asciiSummaryText
         )
 
         if !enabled {
@@ -171,12 +171,16 @@ enum KeepAwakeCoordinator {
             return "ScreenStay: agent running (\(agent))"
         }
         if mediaActive {
-            if let mediaSource, !mediaSource.isEmpty {
+            if let mediaSource, !mediaSource.isEmpty, isPrintableASCII(mediaSource) {
                 return "ScreenStay: media is playing (\(mediaSource))"
             }
             return "ScreenStay: media is playing"
         }
         return "ScreenStay: idle"
+    }
+
+    private static func isPrintableASCII(_ text: String) -> Bool {
+        text.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value <= 0x7E }
     }
 
     private static func shortened(_ text: String, maxLength: Int = 18) -> String {

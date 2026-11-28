@@ -23,7 +23,14 @@ final class AgentSessionWatcher {
     var onEvent: ((AgentHookPacket) -> Void)?
     var shouldSkipAgent: ((AgentKind) -> Bool)?
 
-    private(set) var watchedAgents: Set<AgentKind> = []
+    private let watchedAgentsLock = NSLock()
+    private var watchedAgentsStorage: Set<AgentKind> = []
+
+    var watchedAgents: Set<AgentKind> {
+        watchedAgentsLock.lock()
+        defer { watchedAgentsLock.unlock() }
+        return watchedAgentsStorage
+    }
 
     init(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.homeDirectory = homeDirectory
@@ -56,7 +63,9 @@ final class AgentSessionWatcher {
             rescanTimer = nil
             tearDownStreamLocked()
             watchedRootsSnapshot = []
-            watchedAgents = []
+            watchedAgentsLock.lock()
+            watchedAgentsStorage = []
+            watchedAgentsLock.unlock()
         }
     }
 
@@ -143,7 +152,9 @@ final class AgentSessionWatcher {
             }
         }
 
-        watchedAgents = activeAgents
+        watchedAgentsLock.lock()
+        watchedAgentsStorage = activeAgents
+        watchedAgentsLock.unlock()
         guard existingRoots != watchedRootsSnapshot else { return }
         watchedRootsSnapshot = existingRoots
         tearDownStreamLocked()

@@ -24,6 +24,13 @@ final class PowerController {
     private(set) var currentReason: String?
     private(set) var lastError: String?
 
+    static func sanitizeAssertionReason(_ raw: String) -> String {
+        let filteredScalars = raw.unicodeScalars.filter { $0.value >= 0x20 && $0.value <= 0x7E }
+        let cleaned = String(String.UnicodeScalarView(filteredScalars))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "ScreenStay: active" : cleaned
+    }
+
     func apply(shouldHold: Bool) {
         apply(
             mode: shouldHold ? .displayAndSystem : .none,
@@ -37,9 +44,10 @@ final class PowerController {
             return
         }
 
+        let sanitizedReason = Self.sanitizeAssertionReason(reason)
         let needsDisplay = mode == .displayAndSystem
         let needsSystem = true
-        let cfReason = reason as CFString
+        let cfReason = sanitizedReason as CFString
         let level = IOPMAssertionLevel(kIOPMAssertionLevelOn)
 
         var displayResult: IOReturn = kIOReturnSuccess
@@ -59,7 +67,7 @@ final class PowerController {
                 if systemResult == kIOReturnSuccess {
                     systemAssertionID = id
                 }
-            } else if currentReason != reason {
+            } else if currentReason != sanitizedReason {
                 IOPMAssertionSetProperty(
                     systemAssertionID,
                     kIOPMAssertionNameKey as CFString,
@@ -80,7 +88,7 @@ final class PowerController {
                 if displayResult == kIOReturnSuccess {
                     displayAssertionID = id
                 }
-            } else if currentReason != reason {
+            } else if currentReason != sanitizedReason {
                 IOPMAssertionSetProperty(
                     displayAssertionID,
                     kIOPMAssertionNameKey as CFString,
@@ -108,7 +116,7 @@ final class PowerController {
                 systemResult
             )
         } else {
-            currentReason = reason
+            currentReason = sanitizedReason
             lastError = nil
         }
     }

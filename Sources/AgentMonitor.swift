@@ -11,22 +11,21 @@ final class AgentMonitor {
     }
 
     private let socketPath: String
-    private let activeTTL: TimeInterval
-    private let waitingGraceTTL: TimeInterval
-    private let stopDebounce: TimeInterval
-    private let logActiveTTL: TimeInterval
-    private let logPulseTTL: TimeInterval
-    private let maxChildExtensionCeiling: TimeInterval
-    private let sweepInterval: TimeInterval
-    private let hookSuppressionWindow: TimeInterval
+    let activeTTL: TimeInterval
+    let waitingGraceTTL: TimeInterval
+    let stopDebounce: TimeInterval
+    let logActiveTTL: TimeInterval
+    let logPulseTTL: TimeInterval
+    let maxChildExtensionCeiling: TimeInterval
+    let sweepInterval: TimeInterval
+    let postStopLogCooldown: TimeInterval
 
     private let monitorQueue = DispatchQueue(label: "com.zzerfu.ScreenStay.agent-monitor", qos: .utility)
     private let stateLock = NSLock()
-    private let hookTimestampLock = NSLock()
 
     private let sessionWatcher: AgentSessionWatcher
     private var sessions: [SessionKey: AgentSessionInfo] = [:]
-    private var lastHookEventAt: [AgentKind: Date] = [:]
+    private var lastHookStopAt: [AgentKind: Date] = [:]
     private var stateStorage = AgentMonitorState()
     private var lastEmittedState = AgentMonitorState()
 
@@ -51,14 +50,14 @@ final class AgentMonitor {
     init(
         socketPath: String = AgentSocketConfig.socketPath,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
-        activeTTL: TimeInterval = 300,
+        activeTTL: TimeInterval = 1200,
         waitingGraceTTL: TimeInterval = 120,
         stopDebounce: TimeInterval = 3.0,
-        logActiveTTL: TimeInterval = 180,
+        logActiveTTL: TimeInterval = 300,
         logPulseTTL: TimeInterval = 45,
         maxChildExtensionCeiling: TimeInterval = 3600,
         sweepInterval: TimeInterval = 2.0,
-        hookSuppressionWindow: TimeInterval = 1800,
+        postStopLogCooldown: TimeInterval = 15.0,
         enableSessionWatcher: Bool = true
     ) {
         self.socketPath = socketPath
@@ -69,13 +68,11 @@ final class AgentMonitor {
         self.logPulseTTL = logPulseTTL
         self.maxChildExtensionCeiling = maxChildExtensionCeiling
         self.sweepInterval = sweepInterval
-        self.hookSuppressionWindow = hookSuppressionWindow
+        self.postStopLogCooldown = postStopLogCooldown
         self.enableSessionWatcher = enableSessionWatcher
         self.sessionWatcher = AgentSessionWatcher(homeDirectory: homeDirectory)
 
-        self.sessionWatcher.shouldSkipAgent = { [weak self] agent in
-            self?.isSuppressedByHook(agent: agent) ?? false
-        }
+        self.sessionWatcher.shouldSkipAgent = { _ in false }
         self.sessionWatcher.onEvent = { [weak self] packet in
             self?.ingest(packet, source: .sessionLog)
         }
@@ -123,6 +120,7 @@ final class AgentMonitor {
                 Darwin.unlink(socketPath)
             }
             sessions.removeAll()
+            lastHookStopAt.removeAll()
             recomputeLocked(emitAsync: true)
         }
 
@@ -257,26 +255,113 @@ final class AgentMonitor {
 
     // MARK: - Lease state machine
 
-    private func isSuppressedByHook(agent: AgentKind) -> Bool {
-        hookTimestampLock.lock()
-        let last = lastHookEventAt[agent]
-        hookTimestampLock.unlock()
-        guard let last else { return false }
-        return Date().timeIntervalSince(last) < hookSuppressionWindow
+    private func isFallbackSessionId(_ id: String) -> Bool {
+        id == "default" || id.hasPrefix("pid-")
+    }
+
+    private func resolveMatchingKeysLocked(
+        for packet: AgentHookPacket,
+        matchAllOnFallback: Bool
+    ) -> [SessionKey] {
+        let exact = SessionKey(agent: packet.agent, sessionId: packet.sessionId)
+        if sessions[exact] != nil {
+            return [exact]
+        }
+
+        if !isFallbackSessionId(packet.sessionId) {
+            if packet.ownerPID > 1 {
+                return sessions.compactMap { key, session in
+                    guard key.agent == packet.agent,
+                          session.ownerPID == packet.ownerPID,
+                          isFallbackSessionId(key.sessionId) else {
+                        return nil
+                    }
+                    return key
+                }
+            } else {
+                let fallbackKey = SessionKey(agent: packet.agent, sessionId: "default")
+                if let session = sessions[fallbackKey], session.ownerPID <= 1 {
+                    return [fallbackKey]
+                }
+                return []
+            }
+        } else {
+            let candidates = sessions.compactMap { key, session -> (SessionKey, AgentSessionInfo)? in
+                guard key.agent == packet.agent, session.source == .hook else { return nil }
+                if packet.ownerPID > 1 {
+                    guard session.ownerPID == packet.ownerPID else { return nil }
+                } else {
+                    guard session.ownerPID <= 1 else { return nil }
+                }
+                return (key, session)
+            }
+            if matchAllOnFallback {
+                return candidates.map(\.0)
+            }
+            if let newest = candidates.max(by: { lhs, rhs in
+                lhs.1.lastActivityAt < rhs.1.lastActivityAt
+            }) {
+                return [newest.0]
+            }
+            return []
+        }
     }
 
     private func ingestLocked(_ packet: AgentHookPacket, source: AgentSignalSource, now: Date) {
-        if source == .hook {
-            hookTimestampLock.lock()
-            lastHookEventAt[packet.agent] = now
-            hookTimestampLock.unlock()
-
-            // Hook signals supersede any fallback session-log leases for the same agent.
-            let staleLogKeys = sessions.keys.filter { key in
-                key.agent == packet.agent && sessions[key]?.source == .sessionLog
+        if source == .sessionLog {
+            let activeHookKeys = sessions.compactMap { key, session -> SessionKey? in
+                guard key.agent == packet.agent, session.source == .hook else { return nil }
+                return key
             }
-            for key in staleLogKeys {
-                sessions.removeValue(forKey: key)
+            if !activeHookKeys.isEmpty {
+                if packet.phase == .start || packet.phase == .heartbeat {
+                    var renewed = false
+                    for hookKey in activeHookKeys {
+                        guard let existing = sessions[hookKey],
+                              !existing.isWaitingForUser,
+                              existing.pendingStopAt == nil else {
+                            continue
+                        }
+                        sessions[hookKey] = AgentSessionInfo(
+                            agent: existing.agent,
+                            sessionId: existing.sessionId,
+                            ownerPID: existing.ownerPID,
+                            source: existing.source,
+                            startedAt: existing.startedAt,
+                            lastActivityAt: now,
+                            expiresAt: max(existing.expiresAt, now.addingTimeInterval(activeTTL)),
+                            isWaitingForUser: existing.isWaitingForUser,
+                            pendingStopAt: existing.pendingStopAt
+                        )
+                        renewed = true
+                    }
+                    if renewed {
+                        recomputeLocked(emitAsync: true)
+                    }
+                }
+                return
+            }
+
+            if packet.phase == .start || packet.phase == .heartbeat,
+               let stoppedAt = lastHookStopAt[packet.agent],
+               now.timeIntervalSince(stoppedAt) < postStopLogCooldown {
+                return
+            }
+        } else {
+            switch packet.phase {
+            case .start, .heartbeat:
+                lastHookStopAt[packet.agent] = nil
+                // Hook signals supersede any fallback session-log leases for the same agent.
+                let staleLogKeys = sessions.keys.filter { key in
+                    key.agent == packet.agent && sessions[key]?.source == .sessionLog
+                }
+                for key in staleLogKeys {
+                    sessions.removeValue(forKey: key)
+                }
+            case .waiting:
+                break
+            case .stop, .sessionEnd:
+                lastHookStopAt[packet.agent] = now
             }
         }
 
@@ -293,12 +378,36 @@ final class AgentMonitor {
                 ttl = logActiveTTL
             }
 
-            let existing = sessions[key]
+            var existing = sessions[key]
+            var inheritedStart = existing?.startedAt
+            var inheritedPID = existing?.ownerPID ?? 0
+
+            // If an earlier Start fell back to pid-xxx/default and a real session_id
+            // now arrives from the same agent process, migrate the lease seamlessly.
+            if source == .hook, existing == nil, !isFallbackSessionId(packet.sessionId) {
+                let fallbackKeys = resolveMatchingKeysLocked(for: packet, matchAllOnFallback: true)
+                for fallbackKey in fallbackKeys {
+                    if let old = sessions.removeValue(forKey: fallbackKey) {
+                        if let currentEarliest = inheritedStart {
+                            inheritedStart = min(currentEarliest, old.startedAt)
+                        } else {
+                            inheritedStart = old.startedAt
+                        }
+                        if inheritedPID <= 1, old.ownerPID > 1 {
+                            inheritedPID = old.ownerPID
+                        }
+                        if existing == nil {
+                            existing = old
+                        }
+                    }
+                }
+            }
+
             let resolvedPID: Int32
             if packet.ownerPID > 1 {
                 resolvedPID = packet.ownerPID
-            } else if let existing, existing.ownerPID > 1 {
-                resolvedPID = existing.ownerPID
+            } else if inheritedPID > 1 {
+                resolvedPID = inheritedPID
             } else {
                 resolvedPID = 0
             }
@@ -308,7 +417,7 @@ final class AgentMonitor {
                 sessionId: packet.sessionId,
                 ownerPID: resolvedPID,
                 source: source,
-                startedAt: existing?.startedAt ?? now,
+                startedAt: inheritedStart ?? now,
                 lastActivityAt: now,
                 expiresAt: now.addingTimeInterval(ttl),
                 isWaitingForUser: false,
@@ -316,43 +425,54 @@ final class AgentMonitor {
             )
 
         case .waiting:
-            guard let existing = sessions[key] else {
+            let targetKeys = resolveMatchingKeysLocked(for: packet, matchAllOnFallback: false)
+            guard !targetKeys.isEmpty else {
                 return
             }
-            sessions[key] = AgentSessionInfo(
-                agent: existing.agent,
-                sessionId: existing.sessionId,
-                ownerPID: existing.ownerPID,
-                source: existing.source,
-                startedAt: existing.startedAt,
-                lastActivityAt: now,
-                expiresAt: min(existing.expiresAt, now.addingTimeInterval(waitingGraceTTL)),
-                isWaitingForUser: true,
-                pendingStopAt: nil
-            )
-
-        case .stop:
-            guard let existing = sessions[key] else {
-                return
-            }
-            if source == .sessionLog || stopDebounce <= 0 {
-                sessions.removeValue(forKey: key)
-            } else {
-                sessions[key] = AgentSessionInfo(
+            for targetKey in targetKeys {
+                guard let existing = sessions[targetKey] else { continue }
+                sessions[targetKey] = AgentSessionInfo(
                     agent: existing.agent,
                     sessionId: existing.sessionId,
                     ownerPID: existing.ownerPID,
                     source: existing.source,
                     startedAt: existing.startedAt,
                     lastActivityAt: now,
-                    expiresAt: existing.expiresAt,
-                    isWaitingForUser: false,
-                    pendingStopAt: now.addingTimeInterval(stopDebounce)
+                    expiresAt: min(existing.expiresAt, now.addingTimeInterval(waitingGraceTTL)),
+                    isWaitingForUser: true,
+                    pendingStopAt: nil
                 )
             }
 
+        case .stop:
+            let targetKeys = resolveMatchingKeysLocked(for: packet, matchAllOnFallback: false)
+            guard !targetKeys.isEmpty else {
+                return
+            }
+            for targetKey in targetKeys {
+                guard let existing = sessions[targetKey] else { continue }
+                if source == .sessionLog || stopDebounce <= 0 {
+                    sessions.removeValue(forKey: targetKey)
+                } else {
+                    sessions[targetKey] = AgentSessionInfo(
+                        agent: existing.agent,
+                        sessionId: existing.sessionId,
+                        ownerPID: existing.ownerPID,
+                        source: existing.source,
+                        startedAt: existing.startedAt,
+                        lastActivityAt: now,
+                        expiresAt: existing.expiresAt,
+                        isWaitingForUser: false,
+                        pendingStopAt: now.addingTimeInterval(stopDebounce)
+                    )
+                }
+            }
+
         case .sessionEnd:
-            sessions.removeValue(forKey: key)
+            let targetKeys = resolveMatchingKeysLocked(for: packet, matchAllOnFallback: true)
+            for targetKey in targetKeys {
+                sessions.removeValue(forKey: targetKey)
+            }
         }
 
         recomputeLocked(emitAsync: true)

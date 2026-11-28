@@ -2,11 +2,11 @@
 
 > 一个常驻 macOS 菜单栏的小工具：音乐、视频播放或 AI Agent 执行任务时自动阻止屏幕休眠，结束后自动释放。
 
-[产品页](index.html) · [网页版使用说明](readme.html) · [网页版更新记录](changelog.html) · [下载 DMG](dist/ScreenStay-1.3.0.dmg)
+[更新记录](CHANGELOG.md) · [下载 DMG](dist/ScreenStay-1.3.1.dmg) · [下载 ZIP](dist/ScreenStay-1.3.1.zip)
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | 1.3.0（Build 7） |
+| 当前版本 | 1.3.1（Build 8） |
 | 系统要求 | macOS 13 及以上 |
 | 架构 | Apple Silicon + Intel 通用二进制 |
 | 权限 | 无需辅助功能、屏幕录制、麦克风 |
@@ -52,13 +52,13 @@ ScreenStay 默认使用**严格模式**：媒体方面只认可 macOS 右上角�
 
 ### 下载 DMG（推荐）
 
-1. 双击 `dist/ScreenStay-1.3.0.dmg`。
+1. 双击 `dist/ScreenStay-1.3.1.dmg`。
 2. 把 **ScreenStay** 拖入“应用程序”文件夹。
 3. 打开 App，菜单栏会出现显示器图标。
 
 也可以使用 ZIP：
 
-- `dist/ScreenStay-1.3.0.zip`
+- `dist/ScreenStay-1.3.1.zip`
 - 或双击 `install.command`，脚本会安装到 `/Applications` 并打开。
 
 > 首次打开如果被 Gatekeeper 拦截，请在「系统设置 → 隐私与安全性」中选择“仍要打开”，或执行：
@@ -165,8 +165,8 @@ ScreenStay 支持以**零侵入、零敏感权限**方式检测以下 8 个主�
 - **三重防卡死释放保护**：
   1. 正常完成（`Stop` / `AfterAgent` / `SessionEnd`）防抖后立即释放；
   2. 通过父链解析绑定 Agent PID，进程被 `Ctrl+C` 或强杀时定时探活自动回收；
-  3. 触发等待人工确认（`Notification` / `PermissionRequest`）后缩短为 2 分钟宽限，运行期设 5 分钟硬 TTL 兜底（子进程仍在运行时自动续期）。
-- **无损配置写入**：菜单「AI Agent 接入管理」首次写入配置文件前自动生成 `.screenstay.bak` 备份，只增删 ScreenStay 自身条目，不影响用户原有 Hook 与其他配置。
+  3. 触发等待人工确认（`Notification` / `PermissionRequest`）后缩短为 2 分钟宽限，运行期设 20 分钟硬 TTL 兜底（子进程或会话日志有新活动时自动续期）。
+- **无损配置写入**：菜单「AI Agent 接入管理」首次写入配置文件前自动生成 `.screenstay.bak` 备份，只增删 ScreenStay 自身条目；若 `hooks` 字段或目标事件非兼容数组结构则直接跳过并提示，不影响用户原有 Hook 与其他配置。
 
 ## 诊断
 
@@ -252,10 +252,6 @@ python3 scripts/make_icon.py
 
 ```text
 ScreenStay/
-├── index.html                     # 草地 footer 产品页
-├── readme.html                    # 网页版使用说明
-├── changelog.html                 # 网页版更新记录
-├── docs.css                       # 文档页共享样式
 ├── README.md
 ├── CHANGELOG.md
 ├── build.sh
@@ -289,9 +285,12 @@ ScreenStay/
 │   ├── Info.plist
 │   ├── AppIcon.icns
 │   ├── AppIcon-1024.png
-│   ├── Profile.jpg
-│   └── footer-preview.webp
-└── scripts/make_icon.py
+│   ├── dmg-background.png
+│   └── dmg-background@2x.png
+└── scripts/
+    ├── make_icon.py
+    ├── make_dmg_background.py
+    └── create-dmg/
 ```
 
 ## 分发与公证
@@ -331,8 +330,6 @@ defaults delete com.zzerfu.ScreenStay
 
 ## 相关链接
 
-- [产品页](index.html)
-- [网页版使用说明](readme.html)
-- [网页版更新记录](changelog.html)
 - [更新记录 Markdown](CHANGELOG.md)
-- [下载 1.3.0 DMG](dist/ScreenStay-1.3.0.dmg)
+- [下载 1.3.1 DMG](dist/ScreenStay-1.3.1.dmg)
+- [下载 1.3.1 ZIP](dist/ScreenStay-1.3.1.zip)
