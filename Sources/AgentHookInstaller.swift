@@ -2,12 +2,15 @@ import Foundation
 
 enum AgentInstallerError: LocalizedError {
     case invalidJSON(path: String)
+    case unsupportedStructure(path: String, detail: String)
     case writeFailed(path: String, underlying: Error)
 
     var errorDescription: String? {
         switch self {
         case .invalidJSON(let path):
             return "配置文件不是有效的 JSON，已跳过以避免覆盖：\(path)"
+        case .unsupportedStructure(let path, let detail):
+            return "配置文件结构不兼容（\(path)）：\(detail)"
         case .writeFailed(let path, let underlying):
             return "写入配置文件失败（\(path)）：\(underlying.localizedDescription)"
         }
@@ -18,6 +21,7 @@ struct AgentIntegrationStatus: Equatable {
     let agent: AgentKind
     let detected: Bool
     let hookInstalled: Bool
+    let hookNeedsRepair: Bool
     let sessionLogAvailable: Bool
     let configPath: String
     let modeDescription: String
@@ -84,13 +88,18 @@ final class AgentHookInstaller {
 
     func status(for agent: AgentKind) -> AgentIntegrationStatus {
         let detected = isAgentDetected(agent)
-        let hookInstalled = isHookInstalled(agent)
+        let url = configURL(for: agent)
+        let root = (try? loadJSONObjectIfPresent(at: url)) ?? nil
+        let hookInstalled = isHookInstalled(agent, root: root)
+        let hookNeedsRepair = hookInstalled && hasStaleExecutablePath(agent: agent, root: root)
         let logAvailable = hasSessionLogRoot(agent)
-        let configPath = configURL(for: agent).path
+        let configPath = url.path
         let snippet = agent == .deepseekHarness ? deepSeekSnippet(configPath: configPath) : nil
 
         let description: String
-        if agent == .deepseekHarness {
+        if hookNeedsRepair {
+            description = "路径失效 · 需修复"
+        } else if agent == .deepseekHarness {
             if hookInstalled && logAvailable {
                 description = "日志监听中 · 已生成独立 Hook"
             } else if logAvailable {
@@ -116,6 +125,7 @@ final class AgentHookInstaller {
             agent: agent,
             detected: detected,
             hookInstalled: hookInstalled,
+            hookNeedsRepair: hookNeedsRepair,
             sessionLogAvailable: logAvailable,
             configPath: configPath,
             modeDescription: description,
@@ -134,27 +144,27 @@ final class AgentHookInstaller {
 
         switch agent {
         case .claudeCode:
-            installClaudeStyle(into: &root, agent: .claudeCode, events: [
+            try installClaudeStyle(into: &root, agent: .claudeCode, events: [
                 "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SessionEnd"
-            ], timeoutSeconds: 5)
+            ], timeoutSeconds: 5, path: url.path)
         case .codex:
-            installCodexStyle(into: &root)
+            try installCodexStyle(into: &root, path: url.path)
         case .gemini:
-            installGeminiStyle(into: &root)
+            try installGeminiStyle(into: &root, path: url.path)
         case .antigravity:
-            installAntigravityStyle(into: &root)
+            try installAntigravityStyle(into: &root, path: url.path)
         case .cursor:
-            installCursorStyle(into: &root)
+            try installCursorStyle(into: &root, path: url.path)
         case .deepseekHarness:
-            installClaudeStyle(into: &root, agent: .deepseekHarness, events: [
+            try installClaudeStyle(into: &root, agent: .deepseekHarness, events: [
                 "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SessionEnd"
-            ], timeoutSeconds: 5)
+            ], timeoutSeconds: 5, path: url.path)
         case .workbuddy:
-            installClaudeStyle(into: &root, agent: .workbuddy, events: [
+            try installClaudeStyle(into: &root, agent: .workbuddy, events: [
                 "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SessionEnd"
-            ], timeoutSeconds: 5)
+            ], timeoutSeconds: 5, path: url.path)
         case .trae:
-            installTraeStyle(into: &root)
+            try installTraeStyle(into: &root, path: url.path)
         }
 
         let backupPath = try backupAndWriteJSON(root, to: url)
@@ -194,7 +204,7 @@ final class AgentHookInstaller {
         } else if var hooks = root["hooks"] as? [String: Any] {
             var newHooks: [String: Any] = [:]
             for (event, value) in hooks {
-                guard let entries = value as? [[String: Any]] else {
+                guard let entries = value as? [Any] else {
                     newHooks[event] = value
                     continue
                 }
@@ -232,6 +242,27 @@ final class AgentHookInstaller {
             }
         }
         return (installed, errors)
+    }
+
+    func agentsNeedingHookRepair() -> [AgentKind] {
+        allStatuses()
+            .filter { $0.hookInstalled && $0.hookNeedsRepair }
+            .map(\.agent)
+    }
+
+    func repairStaleHooks() -> (repaired: [AgentInstallResult], errors: [(AgentKind, Error)]) {
+        var repaired: [AgentInstallResult] = []
+        var errors: [(AgentKind, Error)] = []
+
+        for agent in agentsNeedingHookRepair() {
+            do {
+                let result = try install(agent: agent)
+                repaired.append(result)
+            } catch {
+                errors.append((agent, error))
+            }
+        }
+        return (repaired, errors)
     }
 
     func uninstallAll() -> (removed: [AgentKind], errors: [(AgentKind, Error)]) {
@@ -347,6 +378,11 @@ final class AgentHookInstaller {
               let root = try? loadJSONObjectIfPresent(at: url) else {
             return false
         }
+        return isHookInstalled(agent, root: root)
+    }
+
+    private func isHookInstalled(_ agent: AgentKind, root: [String: Any]?) -> Bool {
+        guard let root else { return false }
 
         if agent == .antigravity {
             if let entry = root[Self.antigravityHookKey] as? [String: Any] {
@@ -356,6 +392,85 @@ final class AgentHookInstaller {
         }
 
         return containsScreenStayCommand(in: root)
+    }
+
+    private func hasStaleExecutablePath(agent: AgentKind, root: [String: Any]?) -> Bool {
+        guard let root else { return false }
+        let searchScope: Any
+        if agent == .antigravity, let entry = root[Self.antigravityHookKey] {
+            searchScope = entry
+        } else {
+            searchScope = root
+        }
+
+        let paths = installedHookExecutablePaths(in: searchScope)
+        guard !paths.isEmpty else { return true }
+
+        let currentResolved = URL(fileURLWithPath: executablePath)
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
+            .path
+        let fm = FileManager.default
+        return paths.contains { path in
+            guard fm.isExecutableFile(atPath: path) else { return true }
+            let resolved = URL(fileURLWithPath: path)
+                .resolvingSymlinksInPath()
+                .standardizedFileURL
+                .path
+            return resolved != currentResolved
+        }
+    }
+
+    private func installedHookExecutablePaths(in value: Any) -> Set<String> {
+        var result = Set<String>()
+        if let str = value as? String {
+            if let exe = extractScreenStayExecutablePath(from: str) {
+                result.insert(exe)
+            }
+        } else if let array = value as? [Any] {
+            for item in array {
+                result.formUnion(installedHookExecutablePaths(in: item))
+            }
+        } else if let dict = value as? [String: Any] {
+            for item in dict.values {
+                result.formUnion(installedHookExecutablePaths(in: item))
+            }
+        }
+        return result
+    }
+
+    private func extractScreenStayExecutablePath(from command: String) -> String? {
+        guard isScreenStayCommand(command) else { return nil }
+
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let range = trimmed.range(of: "\" --hook ") {
+            var prefix = String(trimmed[..<range.lowerBound])
+            if prefix.hasPrefix("\"") {
+                prefix.removeFirst()
+            }
+            let unescaped = prefix
+                .replacingOccurrences(of: "\\`", with: "`")
+                .replacingOccurrences(of: "\\$", with: "$")
+                .replacingOccurrences(of: "\\\"", with: "\"")
+                .replacingOccurrences(of: "\\\\", with: "\\")
+            return unescaped.isEmpty ? nil : unescaped
+        }
+
+        if let range = trimmed.range(of: "' --hook ") {
+            var prefix = String(trimmed[..<range.lowerBound])
+            if prefix.hasPrefix("'") {
+                prefix.removeFirst()
+            }
+            return prefix.isEmpty ? nil : prefix
+        }
+
+        if let range = trimmed.range(of: " --hook ") {
+            let prefix = String(trimmed[..<range.lowerBound])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return prefix.isEmpty ? nil : prefix
+        }
+
+        return nil
     }
 
     // MARK: - Per-agent writers
@@ -378,15 +493,42 @@ final class AgentHookInstaller {
         return "\"\(escaped)\""
     }
 
+    private func extractHooksDictionary(from root: [String: Any], path: String) throws -> [String: Any] {
+        guard let rawHooks = root["hooks"] else {
+            return [:]
+        }
+        guard let dict = rawHooks as? [String: Any] else {
+            throw AgentInstallerError.unsupportedStructure(
+                path: path,
+                detail: "\"hooks\" 字段不是对象，已跳过以避免覆盖"
+            )
+        }
+        return dict
+    }
+
+    private func extractEventArray(from hooks: [String: Any], event: String, path: String) throws -> [Any] {
+        guard let rawEvent = hooks[event] else {
+            return []
+        }
+        guard let array = rawEvent as? [Any] else {
+            throw AgentInstallerError.unsupportedStructure(
+                path: path,
+                detail: "事件 \"\(event)\" 的配置不是数组，已跳过以避免覆盖"
+            )
+        }
+        return array
+    }
+
     private func installClaudeStyle(
         into root: inout [String: Any],
         agent: AgentKind,
         events: [String],
-        timeoutSeconds: Int
-    ) {
-        var hooks = root["hooks"] as? [String: Any] ?? [:]
+        timeoutSeconds: Int,
+        path: String
+    ) throws {
+        var hooks = try extractHooksDictionary(from: root, path: path)
         for event in events {
-            let existing = hooks[event] as? [[String: Any]] ?? []
+            let existing = try extractEventArray(from: hooks, event: event, path: path)
             var dummy = false
             var cleaned = removeScreenStayEntries(from: existing, changed: &dummy)
             let group: [String: Any] = [
@@ -405,11 +547,11 @@ final class AgentHookInstaller {
         root["hooks"] = hooks
     }
 
-    private func installCodexStyle(into root: inout [String: Any]) {
+    private func installCodexStyle(into root: inout [String: Any], path: String) throws {
         let events = ["UserPromptSubmit", "PostToolUse", "PermissionRequest", "Stop", "SessionEnd", "Interrupt"]
-        var hooks = root["hooks"] as? [String: Any] ?? [:]
+        var hooks = try extractHooksDictionary(from: root, path: path)
         for event in events {
-            let existing = hooks[event] as? [[String: Any]] ?? []
+            let existing = try extractEventArray(from: hooks, event: event, path: path)
             var dummy = false
             var cleaned = removeScreenStayEntries(from: existing, changed: &dummy)
             let group: [String: Any] = [
@@ -427,11 +569,11 @@ final class AgentHookInstaller {
         root["hooks"] = hooks
     }
 
-    private func installGeminiStyle(into root: inout [String: Any]) {
+    private func installGeminiStyle(into root: inout [String: Any], path: String) throws {
         let events = ["BeforeAgent", "AfterTool", "AfterAgent", "SessionEnd"]
-        var hooks = root["hooks"] as? [String: Any] ?? [:]
+        var hooks = try extractHooksDictionary(from: root, path: path)
         for event in events {
-            let existing = hooks[event] as? [[String: Any]] ?? []
+            let existing = try extractEventArray(from: hooks, event: event, path: path)
             var dummy = false
             var cleaned = removeScreenStayEntries(from: existing, changed: &dummy)
             let group: [String: Any] = [
@@ -451,7 +593,13 @@ final class AgentHookInstaller {
         root["hooks"] = hooks
     }
 
-    private func installAntigravityStyle(into root: inout [String: Any]) {
+    private func installAntigravityStyle(into root: inout [String: Any], path: String) throws {
+        if let existingEntry = root[Self.antigravityHookKey], !containsScreenStayCommand(in: existingEntry) {
+            throw AgentInstallerError.unsupportedStructure(
+                path: path,
+                detail: "\"\(Self.antigravityHookKey)\" 已被其他配置占用，已跳过以避免覆盖"
+            )
+        }
         let entry: [String: Any] = [
             "enabled": true,
             "PreInvocation": [
@@ -491,14 +639,14 @@ final class AgentHookInstaller {
         root[Self.antigravityHookKey] = entry
     }
 
-    private func installCursorStyle(into root: inout [String: Any]) {
+    private func installCursorStyle(into root: inout [String: Any], path: String) throws {
         if root["version"] == nil {
             root["version"] = 1
         }
         let events = ["beforeSubmitPrompt", "postToolUse", "stop"]
-        var hooks = root["hooks"] as? [String: Any] ?? [:]
+        var hooks = try extractHooksDictionary(from: root, path: path)
         for event in events {
-            let existing = hooks[event] as? [[String: Any]] ?? []
+            let existing = try extractEventArray(from: hooks, event: event, path: path)
             var dummy = false
             var cleaned = removeScreenStayEntries(from: existing, changed: &dummy)
             cleaned.append([
@@ -509,17 +657,17 @@ final class AgentHookInstaller {
         root["hooks"] = hooks
     }
 
-    private func installTraeStyle(into root: inout [String: Any]) {
+    private func installTraeStyle(into root: inout [String: Any], path: String) throws {
         let events = ["UserPromptSubmit", "PostToolUse", "Notification", "Stop"]
-        var hooks = root["hooks"] as? [String: Any] ?? [:]
+        var hooks = try extractHooksDictionary(from: root, path: path)
 
         let usesNestedGroups = hooks.values.contains { value in
-            guard let array = value as? [[String: Any]] else { return false }
-            return array.contains { $0["hooks"] is [[String: Any]] }
+            guard let array = value as? [Any] else { return false }
+            return array.contains { ($0 as? [String: Any])?["hooks"] is [Any] }
         }
 
         for event in events {
-            let existing = hooks[event] as? [[String: Any]] ?? []
+            let existing = try extractEventArray(from: hooks, event: event, path: path)
             var dummy = false
             var cleaned = removeScreenStayEntries(from: existing, changed: &dummy)
 
@@ -580,11 +728,15 @@ final class AgentHookInstaller {
     }
 
     private func removeScreenStayEntries(
-        from entries: [[String: Any]],
+        from entries: [Any],
         changed: inout Bool
-    ) -> [[String: Any]] {
-        var result: [[String: Any]] = []
-        for entry in entries {
+    ) -> [Any] {
+        var result: [Any] = []
+        for rawEntry in entries {
+            guard let entry = rawEntry as? [String: Any] else {
+                result.append(rawEntry)
+                continue
+            }
             if let cmd = entry["command"] as? String, isScreenStayCommand(cmd) {
                 changed = true
                 continue
@@ -593,17 +745,22 @@ final class AgentHookInstaller {
                 changed = true
                 continue
             }
-            if let nested = entry["hooks"] as? [[String: Any]] {
-                let filteredNested = nested.filter { item in
+            if let nested = entry["hooks"] as? [Any] {
+                var nestedChanged = false
+                let filteredNested = nested.filter { rawItem in
+                    guard let item = rawItem as? [String: Any] else { return true }
                     if let cmd = item["command"] as? String, isScreenStayCommand(cmd) {
-                        changed = true
+                        nestedChanged = true
                         return false
                     }
                     if let name = item["name"] as? String, name == Self.antigravityHookKey {
-                        changed = true
+                        nestedChanged = true
                         return false
                     }
                     return true
+                }
+                if nestedChanged {
+                    changed = true
                 }
                 if filteredNested.isEmpty {
                     if !nested.isEmpty {

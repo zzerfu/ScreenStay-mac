@@ -4,12 +4,17 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
-VERSION="1.3.0"
 APP="$ROOT/ScreenStay.app"
 DIST="$ROOT/dist"
 
 if [[ ! -d "$APP" ]]; then
     echo "找不到 $APP，请先运行 build.sh。" >&2
+    exit 1
+fi
+
+VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist" 2>/dev/null || true)"
+if [[ -z "$VERSION" ]]; then
+    echo "无法从 $APP/Contents/Info.plist 读取版本号。" >&2
     exit 1
 fi
 

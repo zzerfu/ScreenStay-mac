@@ -20,6 +20,9 @@ enum Diagnostics {
         let startedAt = Date()
         let deadline = startedAt.addingTimeInterval(seconds)
 
+        let enabled = UserDefaults.standard.object(
+            forKey: "enabled"
+        ) as? Bool ?? true
         let nowPlayingOnly = UserDefaults.standard.object(
             forKey: "nowPlayingOnly"
         ) as? Bool ?? true
@@ -32,6 +35,7 @@ enum Diagnostics {
         monitor.nowPlayingOnly = nowPlayingOnly
 
         print("ScreenStay diagnostics")
+        print("  master switch: \(enabled ? "enabled" : "disabled")")
         print("  nowPlaying API: \(monitor.isNowPlayingAvailable ? "available" : "unavailable")")
         print("  trigger: \(nowPlayingOnly ? "Now Playing only (strict)" : "audio + Now Playing")")
         print("  agent detection: \(agentDetectionEnabled ? "enabled (\(agentPowerPolicy.rawValue))" : "disabled")")
@@ -43,11 +47,11 @@ enum Diagnostics {
         print("  time       audio  nowPlaying  playing  agents  mode              assertion  source")
         fflush(stdout)
 
-        func applyAndPrint(printRow: Bool) {
+        func applyPower() {
             let mediaState = monitor.state
             let agentState = agentMonitor.state
             let pre = KeepAwakeCoordinator.evaluate(
-                enabled: true,
+                enabled: enabled,
                 nowPlayingOnly: nowPlayingOnly,
                 isNowPlayingAvailable: monitor.isNowPlayingAvailable,
                 mediaState: mediaState,
@@ -58,8 +62,11 @@ enum Diagnostics {
                 powerError: power.lastError
             )
             power.apply(mode: pre.desiredMode, reason: pre.assertionReason)
+        }
 
-            guard printRow else { return }
+        func printStatus() {
+            let mediaState = monitor.state
+            let agentState = agentMonitor.state
             let elapsed = String(format: "+%.1fs", Date().timeIntervalSince(startedAt))
             let modeLabel: String
             switch power.currentMode {
@@ -84,14 +91,17 @@ enum Diagnostics {
         }
 
         monitor.onUpdate = { _ in
-            applyAndPrint(printRow: true)
+            applyPower()
+            printStatus()
         }
         agentMonitor.onUpdate = { _ in
-            applyAndPrint(printRow: true)
+            applyPower()
+            printStatus()
         }
 
         let timer = Timer(timeInterval: 2.0, repeats: true) { _ in
-            applyAndPrint(printRow: true)
+            applyPower()
+            printStatus()
         }
         RunLoop.main.add(timer, forMode: .common)
 
@@ -102,7 +112,8 @@ enum Diagnostics {
         print("  agent socket listening: \(agentMonitor.isSocketListening ? "yes" : "no")")
         let watchedList = agentMonitor.watchedAgents.map(\.cliName).sorted().joined(separator: ",")
         print("  watched log agents: \(watchedList.isEmpty ? "none" : watchedList)")
-        applyAndPrint(printRow: true)
+        applyPower()
+        printStatus()
 
         while Date() < deadline {
             RunLoop.main.run(
@@ -112,10 +123,12 @@ enum Diagnostics {
         }
 
         timer.invalidate()
+        monitor.onUpdate = nil
+        agentMonitor.onUpdate = nil
         monitor.stop()
         agentMonitor.stop()
         power.release()
-        applyAndPrint(printRow: true)
+        printStatus()
         print("done")
         fflush(stdout)
     }
@@ -379,6 +392,98 @@ enum AgentSelfTest {
         try expect(threw, "invalid JSON must throw invalidJSON and not overwrite")
         let brokenContent = try String(contentsOf: brokenURL, encoding: .utf8)
         try expect(brokenContent == "{not-valid-json", "corrupt JSON file was modified")
+
+        // Non-array hooks[event] & non-object hooks safeguard
+        let objEventHome = tempRoot.appendingPathComponent("home-obj-event")
+        let objEventURL = objEventHome.appendingPathComponent(".claude/settings.json")
+        try fm.createDirectory(at: objEventURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let objEventSeed = "{\n  \"hooks\" : {\n    \"Stop\" : {\n      \"command\" : \"echo keep-me\"\n    }\n  }\n}"
+        try objEventSeed.write(to: objEventURL, atomically: true, encoding: .utf8)
+        let objEventInstaller = AgentHookInstaller(homeDirectory: objEventHome, executablePath: binaryPath)
+        var threwObjEvent = false
+        do {
+            try objEventInstaller.install(agent: .claudeCode)
+        } catch AgentInstallerError.unsupportedStructure {
+            threwObjEvent = true
+        }
+        try expect(threwObjEvent, "object-form hooks[event] must throw unsupportedStructure")
+        try expect(
+            try String(contentsOf: objEventURL, encoding: .utf8) == objEventSeed,
+            "object-form hooks[event] file must remain untouched"
+        )
+
+        let badHooksHome = tempRoot.appendingPathComponent("home-bad-hooks")
+        let badHooksURL = badHooksHome.appendingPathComponent(".codex/hooks.json")
+        try fm.createDirectory(at: badHooksURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let badHooksSeed = "{\n  \"hooks\" : [\"legacy\"]\n}"
+        try badHooksSeed.write(to: badHooksURL, atomically: true, encoding: .utf8)
+        let badHooksInstaller = AgentHookInstaller(homeDirectory: badHooksHome, executablePath: binaryPath)
+        var threwBadHooks = false
+        do {
+            try badHooksInstaller.install(agent: .codex)
+        } catch AgentInstallerError.unsupportedStructure {
+            threwBadHooks = true
+        }
+        try expect(threwBadHooks, "non-object root[hooks] must throw unsupportedStructure")
+        try expect(
+            try String(contentsOf: badHooksURL, encoding: .utf8) == badHooksSeed,
+            "non-object root[hooks] file must remain untouched"
+        )
+
+        // Mixed non-dict array items preserved across install and uninstall
+        let mixedHome = tempRoot.appendingPathComponent("home-mixed-array")
+        let mixedURL = mixedHome.appendingPathComponent(".claude/settings.json")
+        try fm.createDirectory(at: mixedURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let mixedSeed: [String: Any] = [
+            "hooks": [
+                "Stop": ["user-string-entry", ["matcher": "", "hooks": [["type": "command", "command": "echo keep"]]]]
+            ]
+        ]
+        try JSONSerialization.data(withJSONObject: mixedSeed, options: [.prettyPrinted])
+            .write(to: mixedURL)
+        let mixedInstaller = AgentHookInstaller(homeDirectory: mixedHome, executablePath: binaryPath)
+        try mixedInstaller.install(agent: .claudeCode)
+        let mixedAfterInstall = try String(contentsOf: mixedURL, encoding: .utf8)
+        try expect(mixedAfterInstall.contains("user-string-entry"), "mixed array string entry lost on install")
+        try mixedInstaller.uninstall(agent: .claudeCode)
+        let mixedAfterUninstall = try String(contentsOf: mixedURL, encoding: .utf8)
+        try expect(mixedAfterUninstall.contains("user-string-entry"), "mixed array string entry lost on uninstall")
+        try expect(mixedAfterUninstall.contains("echo keep"), "mixed array user hook lost on uninstall")
+
+        // Stale hook executable path detection and repair
+        let repairHome = tempRoot.appendingPathComponent("home-repair")
+        let repairURL = repairHome.appendingPathComponent(".claude/settings.json")
+        try fm.createDirectory(at: repairURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let repairSeed: [String: Any] = [
+            "hooks": [
+                "Stop": [["matcher": "", "hooks": [["type": "command", "command": "echo keep-me-repair"]]]]
+            ]
+        ]
+        try JSONSerialization.data(withJSONObject: repairSeed, options: [.prettyPrinted])
+            .write(to: repairURL)
+
+        let staleExe = "/tmp/nonexistent-old-dir-\(UUID().uuidString)/ScreenStay.app/Contents/MacOS/ScreenStay"
+        let staleInstaller = AgentHookInstaller(homeDirectory: repairHome, executablePath: staleExe)
+        try staleInstaller.install(agent: .claudeCode)
+
+        let currentInstaller = AgentHookInstaller(homeDirectory: repairHome, executablePath: binaryPath)
+        let staleStatus = currentInstaller.status(for: .claudeCode)
+        try expect(staleStatus.hookInstalled, "stale hook should still report hookInstalled=true")
+        try expect(staleStatus.hookNeedsRepair, "stale hook executable must set hookNeedsRepair=true")
+        try expect(staleStatus.modeDescription == "路径失效 · 需修复", "stale status description mismatch")
+        try expect(currentInstaller.agentsNeedingHookRepair() == [.claudeCode], "agentsNeedingHookRepair mismatch")
+
+        let repairOutcome = currentInstaller.repairStaleHooks()
+        try expect(repairOutcome.errors.isEmpty, "repairStaleHooks should succeed without errors")
+        try expect(repairOutcome.repaired.map(\.agent) == [.claudeCode], "repairStaleHooks should repair claude-code")
+        let repairedStatus = currentInstaller.status(for: .claudeCode)
+        try expect(!repairedStatus.hookNeedsRepair, "hookNeedsRepair should clear after repair")
+        try expect(currentInstaller.agentsNeedingHookRepair().isEmpty, "agentsNeedingHookRepair should be empty after repair")
+
+        let repairedText = try String(contentsOf: repairURL, encoding: .utf8)
+        try expect(repairedText.contains(binaryPath), "repaired hook should contain current binaryPath")
+        try expect(!repairedText.contains(staleExe), "repaired hook should not contain old stale path")
+        try expect(repairedText.contains("echo keep-me-repair"), "repair must preserve existing user hooks")
     }
 
     private static func testHookCLISubprocess(tempRoot: URL, binaryPath: String) throws {
@@ -559,6 +664,134 @@ enum AgentSelfTest {
         )
         monitor.sweepNow(now: t0.addingTimeInterval(2.1))
         try expect(!monitor.state.isActive, "session should expire after activeTTL")
+
+        // 7. Fallback session key mismatch (pid-xxx <-> real session_id) & multi-tab isolation
+        let tMatch = Date()
+        monitor.ingestForTesting(
+            AgentHookPacket(agent: .claudeCode, phase: .start, sessionId: "pid-500", ownerPID: 500, fullyIdle: nil, timestamp: 0),
+            now: tMatch
+        )
+        monitor.ingestForTesting(
+            AgentHookPacket(agent: .claudeCode, phase: .stop, sessionId: "real-500", ownerPID: 500, fullyIdle: nil, timestamp: 0),
+            now: tMatch
+        )
+        monitor.sweepNow(now: tMatch.addingTimeInterval(0.35))
+        try expect(!monitor.state.isActive, "Stop(real-id) must release Start(pid-xxx) lease")
+
+        monitor.ingestForTesting(
+            AgentHookPacket(agent: .claudeCode, phase: .start, sessionId: "pid-501", ownerPID: 501, fullyIdle: nil, timestamp: 0),
+            now: tMatch
+        )
+        monitor.ingestForTesting(
+            AgentHookPacket(agent: .claudeCode, phase: .heartbeat, sessionId: "real-501", ownerPID: 501, fullyIdle: nil, timestamp: 0),
+            now: tMatch.addingTimeInterval(0.1)
+        )
+        try expect(
+            monitor.state.activeCount == 1 && monitor.state.activeSessions.first?.sessionId == "real-501",
+            "Heartbeat(real-id) must migrate pid-xxx lease without duplicates"
+        )
+        monitor.ingestForTesting(
+            AgentHookPacket(agent: .claudeCode, phase: .stop, sessionId: "real-501", ownerPID: 501, fullyIdle: nil, timestamp: 0),
+            now: tMatch.addingTimeInterval(0.2)
+        )
+        monitor.sweepNow(now: tMatch.addingTimeInterval(0.55))
+        try expect(!monitor.state.isActive, "migrated real-id lease must release on Stop")
+
+        monitor.ingestForTesting(
+            AgentHookPacket(agent: .codex, phase: .start, sessionId: "tab-600", ownerPID: 600, fullyIdle: nil, timestamp: 0),
+            now: tMatch
+        )
+        monitor.ingestForTesting(
+            AgentHookPacket(agent: .codex, phase: .start, sessionId: "tab-601", ownerPID: 601, fullyIdle: nil, timestamp: 0),
+            now: tMatch
+        )
+        monitor.ingestForTesting(
+            AgentHookPacket(agent: .codex, phase: .stop, sessionId: "pid-600", ownerPID: 600, fullyIdle: nil, timestamp: 0),
+            now: tMatch
+        )
+        monitor.sweepNow(now: tMatch.addingTimeInterval(0.35))
+        try expect(
+            monitor.state.activeCount == 1 && monitor.state.activeSessions.first?.sessionId == "tab-601",
+            "Stop(pid-600) must release tab-600 while preserving tab-601"
+        )
+        monitor.ingestForTesting(
+            AgentHookPacket(agent: .codex, phase: .sessionEnd, sessionId: "tab-601", ownerPID: 601, fullyIdle: nil, timestamp: 0),
+            now: tMatch.addingTimeInterval(0.4)
+        )
+        try expect(!monitor.state.isActive, "tab-601 should be cleared")
+
+        // 8. Default 20-minute TTL + log renewal during active hook + waiting protection + post-stop cooldown
+        try expect(AgentMonitor().activeTTL == 1200, "default activeTTL must be 1200s (20 min)")
+
+        let coopMonitor = AgentMonitor(
+            socketPath: tempRoot.appendingPathComponent("coop.sock").path,
+            homeDirectory: emptyHome,
+            activeTTL: 1.0,
+            waitingGraceTTL: 0.4,
+            stopDebounce: 0.2,
+            logActiveTTL: 1.0,
+            logPulseTTL: 0.4,
+            sweepInterval: 0.1,
+            postStopLogCooldown: 1.0,
+            enableSessionWatcher: false
+        )
+        let tc = Date()
+        coopMonitor.ingestForTesting(
+            AgentHookPacket(agent: .codex, phase: .start, sessionId: "hook-long", ownerPID: 0, fullyIdle: nil, timestamp: 0),
+            source: .hook,
+            now: tc
+        )
+        coopMonitor.ingestForTesting(
+            AgentHookPacket(agent: .codex, phase: .heartbeat, sessionId: "log:rollout.jsonl", ownerPID: 0, fullyIdle: nil, timestamp: 0),
+            source: .sessionLog,
+            now: tc.addingTimeInterval(0.6)
+        )
+        try expect(
+            coopMonitor.state.activeCount == 1 && coopMonitor.state.activeSessions.first?.source == .hook,
+            "sessionLog heartbeat must renew active hook without creating duplicate log session"
+        )
+        coopMonitor.sweepNow(now: tc.addingTimeInterval(1.1))
+        try expect(coopMonitor.state.isActive, "hook session renewed by log heartbeat must still be alive at +1.1s")
+
+        coopMonitor.ingestForTesting(
+            AgentHookPacket(agent: .codex, phase: .waiting, sessionId: "hook-long", ownerPID: 0, fullyIdle: nil, timestamp: 0),
+            source: .hook,
+            now: tc.addingTimeInterval(1.1)
+        )
+        coopMonitor.ingestForTesting(
+            AgentHookPacket(agent: .codex, phase: .heartbeat, sessionId: "log:rollout.jsonl", ownerPID: 0, fullyIdle: nil, timestamp: 0),
+            source: .sessionLog,
+            now: tc.addingTimeInterval(1.15)
+        )
+        try expect(
+            coopMonitor.state.activeSessions.first?.isWaitingForUser == true,
+            "sessionLog heartbeat must not clear isWaitingForUser on waiting hook"
+        )
+
+        coopMonitor.ingestForTesting(
+            AgentHookPacket(agent: .codex, phase: .stop, sessionId: "hook-long", ownerPID: 0, fullyIdle: nil, timestamp: 0),
+            source: .hook,
+            now: tc.addingTimeInterval(1.2)
+        )
+        coopMonitor.sweepNow(now: tc.addingTimeInterval(1.45))
+        try expect(!coopMonitor.state.isActive, "hook-long should stop after debounce")
+
+        coopMonitor.ingestForTesting(
+            AgentHookPacket(agent: .codex, phase: .heartbeat, sessionId: "log:rollout.jsonl", ownerPID: 0, fullyIdle: nil, timestamp: 0),
+            source: .sessionLog,
+            now: tc.addingTimeInterval(1.6)
+        )
+        try expect(!coopMonitor.state.isActive, "post-stop cooldown must suppress immediate log resurrection")
+
+        coopMonitor.ingestForTesting(
+            AgentHookPacket(agent: .codex, phase: .heartbeat, sessionId: "log:rollout.jsonl", ownerPID: 0, fullyIdle: nil, timestamp: 0),
+            source: .sessionLog,
+            now: tc.addingTimeInterval(2.5)
+        )
+        try expect(
+            coopMonitor.state.isActive && coopMonitor.state.activeSessions.first?.source == .sessionLog,
+            "sessionLog should work again after post-stop cooldown expires"
+        )
     }
 
     private static func testSessionTailClassification() throws {
@@ -696,6 +929,67 @@ enum AgentSelfTest {
             powerError: "err"
         )
         try expect(assertionFailed.dotTone == .orange, "failed assertion should show orange dot")
+
+        // Printable ASCII assertionReason guarantees (prevents pmset named: "")
+        let isASCII: (String) -> Bool = { text in
+            !text.isEmpty && text.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value <= 0x7E }
+        }
+        let multiSameAgent = AgentMonitorState(activeSessions: [
+            AgentSessionInfo(agent: .antigravity, sessionId: "a1", ownerPID: 0, source: .hook, startedAt: now, lastActivityAt: now, expiresAt: now.addingTimeInterval(60), isWaitingForUser: false, pendingStopAt: nil),
+            AgentSessionInfo(agent: .antigravity, sessionId: "a2", ownerPID: 0, source: .hook, startedAt: now, lastActivityAt: now, expiresAt: now.addingTimeInterval(60), isWaitingForUser: false, pendingStopAt: nil)
+        ])
+        let multiAgentDecision = KeepAwakeCoordinator.evaluate(
+            enabled: true,
+            nowPlayingOnly: true,
+            isNowPlayingAvailable: true,
+            mediaState: MediaState(),
+            agentDetectionEnabled: true,
+            agentPowerPolicy: .displayAndSystem,
+            agentState: multiSameAgent,
+            powerMode: .displayAndSystem,
+            powerError: nil
+        )
+        try expect(
+            isASCII(multiAgentDecision.assertionReason) && multiAgentDecision.assertionReason.contains("Antigravity (2 tasks)"),
+            "multi-task assertionReason must be printable ASCII: \(multiAgentDecision.assertionReason)"
+        )
+
+        let cjkMediaDecision = KeepAwakeCoordinator.evaluate(
+            enabled: true,
+            nowPlayingOnly: true,
+            isNowPlayingAvailable: true,
+            mediaState: MediaState(isPlaying: true, source: "网易云音乐", audioActive: false, nowPlayingActive: true),
+            agentDetectionEnabled: true,
+            agentPowerPolicy: .displayAndSystem,
+            agentState: AgentMonitorState(),
+            powerMode: .displayAndSystem,
+            powerError: nil
+        )
+        try expect(
+            isASCII(cjkMediaDecision.assertionReason) && cjkMediaDecision.assertionReason == "ScreenStay: media is playing",
+            "CJK media source must fall back to ASCII assertionReason: \(cjkMediaDecision.assertionReason)"
+        )
+
+        try expect(
+            PowerController.sanitizeAssertionReason("纯中文") == "ScreenStay: active",
+            "pure non-ASCII assertionReason should fall back to ScreenStay: active"
+        )
+
+        let livePower = PowerController()
+        defer { livePower.release() }
+        livePower.apply(mode: .systemOnly, reason: "ScreenStay: agent running (Antigravity（2 个任务）)")
+        try expect(livePower.isHeld, "live PowerController should acquire systemOnly assertion")
+        let pmsetRes = try runProcess(executable: "/usr/bin/pmset", arguments: ["-g", "assertions"])
+        let ownPIDPrefix = "pid \(getpid())("
+        let ownLines = pmsetRes.stdout
+            .split(whereSeparator: \.isNewline)
+            .map(String.init)
+            .filter { $0.contains(ownPIDPrefix) }
+        try expect(!ownLines.isEmpty, "pmset should report assertion for current test PID")
+        for line in ownLines {
+            try expect(!line.contains("named: \"\""), "pmset assertion name must not be empty: \(line)")
+            try expect(line.contains("named: \"ScreenStay:"), "pmset assertion name missing prefix: \(line)")
+        }
     }
 
     private static func testLiveFSEventsWatcher(tempRoot: URL) throws {

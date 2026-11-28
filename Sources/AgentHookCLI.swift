@@ -116,7 +116,7 @@ enum AgentHookCLI {
         let maxBytes = 256 * 1024
         var collected = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
-        var timeoutMs: Int32 = 50
+        var timeoutMs: Int32 = 150
 
         while collected.count < maxBytes {
             var pfd = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)

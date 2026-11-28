@@ -1,6 +1,18 @@
 import Darwin
 import Foundation
 
+enum AppVersion {
+    static var shortVersion: String {
+        if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+            let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return "unknown"
+    }
+}
+
 /// Supported AI coding agents whose task execution keeps the screen awake.
 enum AgentKind: String, CaseIterable, Codable, Hashable {
     case claudeCode = "claude-code"
@@ -132,6 +144,19 @@ struct AgentMonitorState: Equatable {
             return "\(first)（\(activeCount) 个任务）"
         }
         return "\(first) 等 \(activeCount) 个任务"
+    }
+
+    var asciiSummaryText: String? {
+        guard !activeSessions.isEmpty else { return nil }
+        let names = orderedUniqueAgentNames
+        guard let first = names.first else { return nil }
+        if activeCount == 1 {
+            return first
+        }
+        if names.count == 1 {
+            return "\(first) (\(activeCount) tasks)"
+        }
+        return "\(first) +\(activeCount - 1) tasks"
     }
 
     private var orderedUniqueAgentNames: [String] {

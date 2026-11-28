@@ -44,7 +44,7 @@ private func parsedAgentTarget(after flag: String, in args: [String]) -> AgentTa
 }
 
 if arguments.contains("--version") {
-    print("ScreenStay 1.3.0")
+    print("ScreenStay \(AppVersion.shortVersion)")
     exit(0)
 }
 
@@ -62,6 +62,7 @@ if arguments.contains("--agents") {
             "name=\(status.agent.displayName)\t" +
             "detected=\(status.detected)\t" +
             "hook=\(status.hookInstalled)\t" +
+            "repair=\(status.hookNeedsRepair)\t" +
             "log=\(status.sessionLogAvailable)\t" +
             "status=\(status.modeDescription)\t" +
             "config=\(status.configPath)"
