@@ -2,20 +2,21 @@
 
 本文件记录 ScreenStay 从 1.0.0 到当前版本的变更。
 
-[使用说明](README.md) · [下载 1.3.1 DMG](dist/ScreenStay-1.3.1.dmg) · [下载 1.3.1 ZIP](dist/ScreenStay-1.3.1.zip)
+[使用说明](README.md) · [下载 1.3.2 DMG](dist/ScreenStay-1.3.2.dmg) · [下载 1.3.2 ZIP](dist/ScreenStay-1.3.2.zip)
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | **1.3.1**（Build 8） |
+| 当前版本 | **1.3.2**（Build 9） |
 | 适用系统 | macOS 13 及以上 |
 | 架构 | Apple Silicon（arm64）+ Intel（x86_64） |
-| 最新变化 | 修复 Hook 会话键不匹配、长思考中途熄屏、非数组配置覆盖与 `pmset` 空断言名称 |
+| 最新变化 | 修复 Trae CN 未检测到问题，支持 `~/.trae-cn/hooks.json` 与官方 `version: 1` 嵌套结构 |
 
-> **建议：** 所有旧版本用户直接升级到 1.3.1。升级不会清除总开关、严格模式或登录项设置。
+> **建议：** 所有旧版本用户直接升级到 1.3.2。升级不会清除总开关、严格模式或登录项设置。
 
 ## 目录
 
 - [版本总览](#版本总览)
+- [1.3.2](#132---2026-11-29)
 - [1.3.1](#131---2026-11-28)
 - [1.3.0](#130---2026-11-28)
 - [1.2.3](#123---2026-11-04)
@@ -31,6 +32,7 @@
 
 | 版本 | 日期 | 类型 | 摘要 |
 | --- | --- | --- | --- |
+| [1.3.2](#132---2026-11-29) | 2026-11-29 | 修复 | 支持 Trae CN 探测、`~/.trae-cn/hooks.json` 与 `version: 1` 嵌套 Hook 格式 |
 | [1.3.1](#131---2026-11-28) | 2026-11-28 | 修复 | 修复会话键迁移/停止匹配、长思考续期、非数组配置保护与 `pmset` ASCII 断言名 |
 | [1.3.0](#130---2026-11-28) | 2026-11-28 | 功能 | 新增 8 大 AI Agent 任务检测、Hook 一键管理、仅防休眠策略 |
 | [1.2.3](#123---2026-11-04) | 2026-11-04 | 修复 | 改用系统 Perl 读取真实播放状态，修复暂停后仍显示播放 |
@@ -39,6 +41,18 @@
 | [1.2.0](#120---2026-11-04) | 2026-11-04 | 功能 | 新增“仅系统媒体播放时触发”严格模式开关 |
 | [1.1.0](#110---2026-11-03) | 2026-11-03 | 功能 | 右键菜单显示其他影响熄屏的应用 |
 | [1.0.0](#100---2026-11-03) | 2026-11-03 | 首发 | 菜单栏开关、媒体播放检测、防熄屏、开机自启 |
+
+---
+
+## 1.3.2 - 2026-11-29
+
+**版本号：** `CFBundleShortVersionString = 1.3.2`，`CFBundleVersion = 9`
+
+### 修复
+
+- **支持 Trae CN 检测与双版本并存**：新增检测 `~/.trae-cn`、`~/Library/Application Support/Trae CN`、`Trae CN.app` / `TRAE CN.app` / `TraeCN.app` 及 `trae-cn` CLI；命令行 `--hook` / `--install-agent-hooks` / `--uninstall-agent-hooks` 同步支持 `trae-cn` 别名。
+- **适配 Trae CN 全局 Hook 路径**：Trae CN 探测命中后自动写入/移除 `~/.trae-cn/hooks.json`；国际版与国内版同时存在时自动同步处理两者。
+- **对齐 Trae 官方 Hook 规范**：默认写入 `"version": 1` 与嵌套 `hooks` 分组结构（`PostToolUse`、`Notification` 带 `"matcher": "*"`），并继续向后兼容已有的旧版扁平配置。
 
 ---
 
@@ -271,7 +285,7 @@ PreventUserIdleSystemSleep named: "ScreenStay: media is playing"
 
 ## 升级建议
 
-- 从任意旧版本升级：请使用 **1.3.1**。
+- 从任意旧版本升级：请使用 **1.3.2**。
 - 如果之前注册过开机自启，移动 App 到 `/Applications` 后，建议在右键菜单中关闭再重新打开一次“开机自动启动”。
 - 升级不会清除已有偏好设置（总开关、严格模式、登录项状态）。
 
@@ -280,11 +294,11 @@ PreventUserIdleSystemSleep named: "ScreenStay: media is playing"
 版本号遵循 `主版本.次版本.修订号`：
 
 - **次版本**（1.3.0）：新增功能或行为变化。
-- **修订号**（1.3.1）：修复、兼容性改进，不改变主要交互。
-- `CFBundleVersion` 每次发布递增，当前为 `8`。
+- **修订号**（1.3.2）：修复、兼容性改进，不改变主要交互。
+- `CFBundleVersion` 每次发布递增，当前为 `9`。
 
 ## 相关链接
 
 - [使用说明 Markdown](README.md)
-- [下载最新 DMG](dist/ScreenStay-1.3.1.dmg)
-- [下载最新 ZIP](dist/ScreenStay-1.3.1.zip)
+- [下载最新 DMG](dist/ScreenStay-1.3.2.dmg)
+- [下载最新 ZIP](dist/ScreenStay-1.3.2.zip)

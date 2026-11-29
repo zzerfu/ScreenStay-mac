@@ -11,9 +11,9 @@
     <img src="https://img.shields.io/badge/Network-Offline-475569?style=flat" alt="Offline" />
   </p>
   <p>
-    <a href="https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.1/ScreenStay-1.3.1.dmg"><strong>下载 DMG（1.3.1）</strong></a>
+    <a href="https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.2/ScreenStay-1.3.2.dmg"><strong>下载 DMG（1.3.2）</strong></a>
     &nbsp;·&nbsp;
-    <a href="https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.1/ScreenStay-1.3.1.zip">下载 ZIP</a>
+    <a href="https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.2/ScreenStay-1.3.2.zip">下载 ZIP</a>
     &nbsp;·&nbsp;
     <a href="https://tools.zzerfu.cn/ScreenStay/">产品官网</a>
     &nbsp;·&nbsp;
@@ -52,7 +52,7 @@ ScreenStay 默认运行在**严格模式**：媒体方面只识别 macOS 右上�
 
 ### AI Agent 任务防熄屏
 
-- **覆盖 8 大主流 Agent**：原生支持 **Claude Code、Codex / ChatGPT、Gemini CLI、Antigravity、Cursor、DeepSeek Harness、WorkBuddy、Trae**。
+- **覆盖 8 大主流 Agent**：原生支持 **Claude Code、Codex / ChatGPT、Gemini CLI、Antigravity、Cursor、DeepSeek Harness、WorkBuddy、Trae / Trae CN**。
 - **两种电源策略可选**：默认在任务运行期间保持屏幕常亮，也可切换为「仅防系统休眠（允许屏幕熄灭）」，任务结束后自动交还系统。
 - **防卡死三重兜底**：支持正常结束防抖释放、父进程 PID 存活探查自动回收，以及等待确认宽限与硬 TTL 超时释放。
 
@@ -60,19 +60,19 @@ ScreenStay 默认运行在**严格模式**：媒体方面只识别 macOS 右上�
 
 - **极简交互**：左键单击菜单栏图标即时开启 / 关闭，右键打开完整设置菜单，内置「影响熄屏的应用」排查列表。
 - **系统原生实现**：按需创建 `PreventUserIdleDisplaySleep` 与 `PreventUserIdleSystemSleep` 电源断言，通过 `SMAppService` 注册开机自启。
-- **通用二进制**：当前版本 `1.3.1`（Build 8），支持 macOS 13 及以上，原生适配 Apple Silicon 与 Intel。
+- **通用二进制**：当前版本 `1.3.2`（Build 9），支持 macOS 13 及以上，原生适配 Apple Silicon 与 Intel。
 
 ## 安装
 
 ### 方式一：下载 DMG 安装包（推荐）
 
-1. 前往 [GitHub Releases](https://github.com/zzerfu/ScreenStay-mac/releases/latest) 下载 `ScreenStay-1.3.1.dmg`（亦可直接获取仓库内 [dist/ScreenStay-1.3.1.dmg](dist/ScreenStay-1.3.1.dmg)）。
+1. 前往 [GitHub Releases](https://github.com/zzerfu/ScreenStay-mac/releases/latest) 下载 `ScreenStay-1.3.2.dmg`（亦可直接获取仓库内 [dist/ScreenStay-1.3.2.dmg](dist/ScreenStay-1.3.2.dmg)）。
 2. 双击 DMG，将 **ScreenStay** 拖入「应用程序」文件夹。
 3. 打开应用，菜单栏右上角会出现显示器图标。
 
 ### 方式二：使用 ZIP 或安装脚本
 
-- 下载 [ScreenStay-1.3.1.zip](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.1/ScreenStay-1.3.1.zip)（仓库路径：[dist/ScreenStay-1.3.1.zip](dist/ScreenStay-1.3.1.zip)），解压后移至 `/Applications`。
+- 下载 [ScreenStay-1.3.2.zip](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.2/ScreenStay-1.3.2.zip)（仓库路径：[dist/ScreenStay-1.3.2.zip](dist/ScreenStay-1.3.2.zip)），解压后移至 `/Applications`。
 - 或克隆仓库后双击 `install.command`，脚本会自动安装到 `/Applications` 并启动。
 
 > [!TIP]
@@ -143,7 +143,7 @@ ScreenStay 以**零侵入、零敏感权限**方式支持以下 8 个主流 AI A
 | Cursor | `~/.cursor/hooks.json` | — |
 | DeepSeek Harness | `~/.dsh/screenstay-hooks.json`（可选挂载 Cordis） | `~/.dsh/sessions/`（默认零配置） |
 | WorkBuddy | `~/.workbuddy/settings.json` | — |
-| Trae | `~/.trae/hooks.json` | — |
+| Trae / Trae CN | `~/.trae/hooks.json`、`~/.trae-cn/hooks.json` | — |
 
 ### 机制与可靠性保护
 
