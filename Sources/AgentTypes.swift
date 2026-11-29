@@ -41,7 +41,7 @@ enum AgentKind: String, CaseIterable, Codable, Hashable {
         case .workbuddy:
             return "WorkBuddy"
         case .trae:
-            return "Trae"
+            return "Trae / Trae CN"
         }
     }
 
@@ -71,7 +71,7 @@ enum AgentKind: String, CaseIterable, Codable, Hashable {
             return .deepseekHarness
         case "workbuddy", "work-buddy", "codebuddy":
             return .workbuddy
-        case "trae", "trae-ide":
+        case "trae", "trae-ide", "trae-cn", "traecn", "trae-cn-ide":
             return .trae
         default:
             return nil

@@ -66,34 +66,63 @@ final class AgentHookInstaller {
     }
 
     func configURL(for agent: AgentKind) -> URL {
+        configURLs(for: agent)[0]
+    }
+
+    func configURLs(for agent: AgentKind) -> [URL] {
         switch agent {
         case .claudeCode:
-            return homeDirectory.appendingPathComponent(".claude/settings.json")
+            return [homeDirectory.appendingPathComponent(".claude/settings.json")]
         case .codex:
-            return homeDirectory.appendingPathComponent(".codex/hooks.json")
+            return [homeDirectory.appendingPathComponent(".codex/hooks.json")]
         case .gemini:
-            return homeDirectory.appendingPathComponent(".gemini/settings.json")
+            return [homeDirectory.appendingPathComponent(".gemini/settings.json")]
         case .antigravity:
-            return homeDirectory.appendingPathComponent(".gemini/config/hooks.json")
+            return [homeDirectory.appendingPathComponent(".gemini/config/hooks.json")]
         case .cursor:
-            return homeDirectory.appendingPathComponent(".cursor/hooks.json")
+            return [homeDirectory.appendingPathComponent(".cursor/hooks.json")]
         case .deepseekHarness:
-            return homeDirectory.appendingPathComponent(".dsh/screenstay-hooks.json")
+            return [homeDirectory.appendingPathComponent(".dsh/screenstay-hooks.json")]
         case .workbuddy:
-            return homeDirectory.appendingPathComponent(".workbuddy/settings.json")
+            return [homeDirectory.appendingPathComponent(".workbuddy/settings.json")]
         case .trae:
-            return homeDirectory.appendingPathComponent(".trae/hooks.json")
+            let fm = FileManager.default
+            let intlURL = homeDirectory.appendingPathComponent(".trae/hooks.json")
+            let cnURL = homeDirectory.appendingPathComponent(".trae-cn/hooks.json")
+            var urls: [URL] = []
+            if isTraeIntlDetected() || fm.fileExists(atPath: intlURL.path) {
+                urls.append(intlURL)
+            }
+            if isTraeCNDetected() || fm.fileExists(atPath: cnURL.path) {
+                urls.append(cnURL)
+            }
+            if urls.isEmpty {
+                urls.append(intlURL)
+            }
+            return urls
         }
     }
 
     func status(for agent: AgentKind) -> AgentIntegrationStatus {
         let detected = isAgentDetected(agent)
-        let url = configURL(for: agent)
-        let root = (try? loadJSONObjectIfPresent(at: url)) ?? nil
-        let hookInstalled = isHookInstalled(agent, root: root)
-        let hookNeedsRepair = hookInstalled && hasStaleExecutablePath(agent: agent, root: root)
+        let urls = configURLs(for: agent)
+        var installedCount = 0
+        var anyStale = false
+
+        for url in urls {
+            let root = (try? loadJSONObjectIfPresent(at: url)) ?? nil
+            if isHookInstalled(agent, root: root) {
+                installedCount += 1
+                if hasStaleExecutablePath(agent: agent, root: root) {
+                    anyStale = true
+                }
+            }
+        }
+
+        let hookInstalled = installedCount > 0
+        let hookNeedsRepair = hookInstalled && (anyStale || installedCount < urls.count)
         let logAvailable = hasSessionLogRoot(agent)
-        let configPath = url.path
+        let configPath = urls.map(\.path).joined(separator: ", ")
         let snippet = agent == .deepseekHarness ? deepSeekSnippet(configPath: configPath) : nil
 
         let description: String
@@ -139,94 +168,122 @@ final class AgentHookInstaller {
 
     @discardableResult
     func install(agent: AgentKind) throws -> AgentInstallResult {
-        let url = configURL(for: agent)
-        var root = try loadJSONObjectIfPresent(at: url) ?? [:]
+        let urls = configURLs(for: agent)
+        var prepared: [(url: URL, root: [String: Any])] = []
 
-        switch agent {
-        case .claudeCode:
-            try installClaudeStyle(into: &root, agent: .claudeCode, events: [
-                "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SessionEnd"
-            ], timeoutSeconds: 5, path: url.path)
-        case .codex:
-            try installCodexStyle(into: &root, path: url.path)
-        case .gemini:
-            try installGeminiStyle(into: &root, path: url.path)
-        case .antigravity:
-            try installAntigravityStyle(into: &root, path: url.path)
-        case .cursor:
-            try installCursorStyle(into: &root, path: url.path)
-        case .deepseekHarness:
-            try installClaudeStyle(into: &root, agent: .deepseekHarness, events: [
-                "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SessionEnd"
-            ], timeoutSeconds: 5, path: url.path)
-        case .workbuddy:
-            try installClaudeStyle(into: &root, agent: .workbuddy, events: [
-                "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SessionEnd"
-            ], timeoutSeconds: 5, path: url.path)
-        case .trae:
-            try installTraeStyle(into: &root, path: url.path)
+        for url in urls {
+            var root = try loadJSONObjectIfPresent(at: url) ?? [:]
+
+            switch agent {
+            case .claudeCode:
+                try installClaudeStyle(into: &root, agent: .claudeCode, events: [
+                    "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SessionEnd"
+                ], timeoutSeconds: 5, path: url.path)
+            case .codex:
+                try installCodexStyle(into: &root, path: url.path)
+            case .gemini:
+                try installGeminiStyle(into: &root, path: url.path)
+            case .antigravity:
+                try installAntigravityStyle(into: &root, path: url.path)
+            case .cursor:
+                try installCursorStyle(into: &root, path: url.path)
+            case .deepseekHarness:
+                try installClaudeStyle(into: &root, agent: .deepseekHarness, events: [
+                    "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SessionEnd"
+                ], timeoutSeconds: 5, path: url.path)
+            case .workbuddy:
+                try installClaudeStyle(into: &root, agent: .workbuddy, events: [
+                    "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SessionEnd"
+                ], timeoutSeconds: 5, path: url.path)
+            case .trae:
+                try installTraeStyle(into: &root, path: url.path)
+            }
+            prepared.append((url: url, root: root))
         }
 
-        let backupPath = try backupAndWriteJSON(root, to: url)
-        let snippet = agent == .deepseekHarness ? deepSeekSnippet(configPath: url.path) : nil
+        var firstBackupPath: String?
+        for item in prepared {
+            let backup = try backupAndWriteJSON(item.root, to: item.url)
+            if firstBackupPath == nil {
+                firstBackupPath = backup
+            }
+        }
+
+        let joinedPaths = urls.map(\.path).joined(separator: ", ")
+        let snippet = agent == .deepseekHarness ? deepSeekSnippet(configPath: joinedPaths) : nil
         return AgentInstallResult(
             agent: agent,
-            configPath: url.path,
-            backupPath: backupPath,
+            configPath: joinedPaths,
+            backupPath: firstBackupPath,
             yamlSnippet: snippet
         )
     }
 
     @discardableResult
     func uninstall(agent: AgentKind) throws -> Bool {
-        let url = configURL(for: agent)
         let fm = FileManager.default
-        guard fm.fileExists(atPath: url.path) else {
-            return false
+        let targetURLs: [URL]
+        if agent == .trae {
+            targetURLs = [
+                homeDirectory.appendingPathComponent(".trae/hooks.json"),
+                homeDirectory.appendingPathComponent(".trae-cn/hooks.json")
+            ]
+        } else {
+            targetURLs = [configURL(for: agent)]
         }
 
-        if agent == .deepseekHarness {
-            try createBackupIfNeeded(at: url)
-            try fm.removeItem(at: url)
-            return true
-        }
-
-        guard var root = try loadJSONObjectIfPresent(at: url) else {
-            return false
-        }
-
-        var changed = false
-
-        if agent == .antigravity {
-            if root.removeValue(forKey: Self.antigravityHookKey) != nil {
-                changed = true
+        var anyChanged = false
+        for url in targetURLs {
+            guard fm.fileExists(atPath: url.path) else {
+                continue
             }
-        } else if var hooks = root["hooks"] as? [String: Any] {
-            var newHooks: [String: Any] = [:]
-            for (event, value) in hooks {
-                guard let entries = value as? [Any] else {
-                    newHooks[event] = value
-                    continue
-                }
-                let cleaned = removeScreenStayEntries(from: entries, changed: &changed)
-                if !cleaned.isEmpty {
-                    newHooks[event] = cleaned
-                } else if !entries.isEmpty {
+
+            if agent == .deepseekHarness {
+                try createBackupIfNeeded(at: url)
+                try fm.removeItem(at: url)
+                anyChanged = true
+                continue
+            }
+
+            guard var root = try loadJSONObjectIfPresent(at: url) else {
+                continue
+            }
+
+            var changed = false
+
+            if agent == .antigravity {
+                if root.removeValue(forKey: Self.antigravityHookKey) != nil {
                     changed = true
                 }
+            } else if var hooks = root["hooks"] as? [String: Any] {
+                var newHooks: [String: Any] = [:]
+                for (event, value) in hooks {
+                    guard let entries = value as? [Any] else {
+                        newHooks[event] = value
+                        continue
+                    }
+                    let cleaned = removeScreenStayEntries(from: entries, changed: &changed)
+                    if !cleaned.isEmpty {
+                        newHooks[event] = cleaned
+                    } else if !entries.isEmpty {
+                        changed = true
+                    }
+                }
+                hooks = newHooks
+                let isDedicatedHooksFile = (agent == .codex || agent == .cursor || agent == .trae)
+                if hooks.isEmpty && !isDedicatedHooksFile {
+                    root.removeValue(forKey: "hooks")
+                } else {
+                    root["hooks"] = hooks
+                }
             }
-            hooks = newHooks
-            let isDedicatedHooksFile = (agent == .codex || agent == .cursor || agent == .trae)
-            if hooks.isEmpty && !isDedicatedHooksFile {
-                root.removeValue(forKey: "hooks")
-            } else {
-                root["hooks"] = hooks
+
+            if changed {
+                _ = try backupAndWriteJSON(root, to: url)
+                anyChanged = true
             }
         }
-
-        guard changed else { return false }
-        _ = try backupAndWriteJSON(root, to: url)
-        return true
+        return anyChanged
     }
 
     func installAllDetected() -> (installed: [AgentInstallResult], errors: [(AgentKind, Error)]) {
@@ -283,43 +340,62 @@ final class AgentHookInstaller {
 
     // MARK: - Detection
 
-    func isAgentDetected(_ agent: AgentKind) -> Bool {
+    private func dirExists(_ relative: String) -> Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(
+            atPath: homeDirectory.appendingPathComponent(relative).path,
+            isDirectory: &isDir
+        ) && isDir.boolValue
+    }
+
+    private func fileExists(_ relative: String) -> Bool {
+        FileManager.default.fileExists(atPath: homeDirectory.appendingPathComponent(relative).path)
+    }
+
+    private func appExists(_ names: [String]) -> Bool {
+        guard isRealUserHome else { return false }
         let fm = FileManager.default
-        let home = homeDirectory
-
-        func dirExists(_ relative: String) -> Bool {
-            var isDir: ObjCBool = false
-            return fm.fileExists(atPath: home.appendingPathComponent(relative).path, isDirectory: &isDir) && isDir.boolValue
+        for name in names {
+            if fm.fileExists(atPath: "/Applications/\(name)")
+                || fm.fileExists(atPath: homeDirectory.appendingPathComponent("Applications/\(name)").path) {
+                return true
+            }
         }
+        return false
+    }
 
-        func fileExists(_ relative: String) -> Bool {
-            fm.fileExists(atPath: home.appendingPathComponent(relative).path)
-        }
-
-        func appExists(_ names: [String]) -> Bool {
-            guard isRealUserHome else { return false }
+    private func binaryExists(_ names: [String]) -> Bool {
+        guard isRealUserHome else { return false }
+        let fm = FileManager.default
+        let prefixes = ["/opt/homebrew/bin", "/usr/local/bin", homeDirectory.appendingPathComponent(".local/bin").path]
+        for prefix in prefixes {
             for name in names {
-                if fm.fileExists(atPath: "/Applications/\(name)")
-                    || fm.fileExists(atPath: home.appendingPathComponent("Applications/\(name)").path) {
+                if fm.isExecutableFile(atPath: "\(prefix)/\(name)") {
                     return true
                 }
             }
-            return false
         }
+        return false
+    }
 
-        func binaryExists(_ names: [String]) -> Bool {
-            guard isRealUserHome else { return false }
-            let prefixes = ["/opt/homebrew/bin", "/usr/local/bin", home.appendingPathComponent(".local/bin").path]
-            for prefix in prefixes {
-                for name in names {
-                    if fm.isExecutableFile(atPath: "\(prefix)/\(name)") {
-                        return true
-                    }
-                }
-            }
-            return false
-        }
+    private func isTraeCNDetected() -> Bool {
+        dirExists(".trae-cn")
+            || dirExists("Library/Application Support/Trae CN")
+            || dirExists("Library/Application Support/TRAE CN")
+            || dirExists("Library/Application Support/TraeCN")
+            || appExists(["Trae CN.app", "TRAE CN.app", "TraeCN.app", "TRAECN.app"])
+            || binaryExists(["trae-cn"])
+    }
 
+    private func isTraeIntlDetected() -> Bool {
+        dirExists(".trae")
+            || dirExists("Library/Application Support/Trae")
+            || dirExists("Library/Application Support/TRAE")
+            || appExists(["Trae.app", "TRAE.app"])
+            || binaryExists(["trae"])
+    }
+
+    func isAgentDetected(_ agent: AgentKind) -> Bool {
         switch agent {
         case .claudeCode:
             return dirExists(".claude") || appExists(["Claude.app"]) || binaryExists(["claude"])
@@ -339,8 +415,7 @@ final class AgentHookInstaller {
             return dirExists(".workbuddy") || appExists(["WorkBuddy.app"])
                 || dirExists("Library/Application Support/WorkBuddy")
         case .trae:
-            return dirExists(".trae") || appExists(["Trae.app", "TRAE.app"])
-                || dirExists("Library/Application Support/Trae")
+            return isTraeCNDetected() || isTraeIntlDetected()
         }
     }
 
@@ -373,12 +448,14 @@ final class AgentHookInstaller {
     }
 
     func isHookInstalled(_ agent: AgentKind) -> Bool {
-        let url = configURL(for: agent)
-        guard FileManager.default.fileExists(atPath: url.path),
-              let root = try? loadJSONObjectIfPresent(at: url) else {
-            return false
+        let fm = FileManager.default
+        return configURLs(for: agent).contains { url in
+            guard fm.fileExists(atPath: url.path),
+                  let root = try? loadJSONObjectIfPresent(at: url) else {
+                return false
+            }
+            return isHookInstalled(agent, root: root)
         }
-        return isHookInstalled(agent, root: root)
     }
 
     private func isHookInstalled(_ agent: AgentKind, root: [String: Any]?) -> Bool {
@@ -658,21 +735,40 @@ final class AgentHookInstaller {
     }
 
     private func installTraeStyle(into root: inout [String: Any], path: String) throws {
+        if root["version"] == nil {
+            root["version"] = 1
+        }
         let events = ["UserPromptSubmit", "PostToolUse", "Notification", "Stop"]
         var hooks = try extractHooksDictionary(from: root, path: path)
 
-        let usesNestedGroups = hooks.values.contains { value in
+        let hasNestedGroups = hooks.values.contains { value in
             guard let array = value as? [Any] else { return false }
             return array.contains { ($0 as? [String: Any])?["hooks"] is [Any] }
         }
+        let hasFlatItems = hooks.values.contains { value in
+            guard let array = value as? [Any] else { return false }
+            return array.contains { item in
+                guard let dict = item as? [String: Any] else { return false }
+                return dict["command"] is String && dict["hooks"] == nil
+            }
+        }
+        let usesLegacyFlatFormat = hasFlatItems && !hasNestedGroups
 
         for event in events {
             let existing = try extractEventArray(from: hooks, event: event, path: path)
             var dummy = false
             var cleaned = removeScreenStayEntries(from: existing, changed: &dummy)
 
-            if usesNestedGroups {
-                let group: [String: Any] = [
+            if usesLegacyFlatFormat {
+                let handler: [String: Any] = [
+                    "name": Self.antigravityHookKey,
+                    "enabled": true,
+                    "type": "command",
+                    "command": commandString(agent: .trae, event: event)
+                ]
+                cleaned.append(handler)
+            } else {
+                var group: [String: Any] = [
                     "hooks": [
                         [
                             "type": "command",
@@ -681,15 +777,10 @@ final class AgentHookInstaller {
                         ]
                     ]
                 ]
+                if event == "PostToolUse" || event == "Notification" {
+                    group["matcher"] = "*"
+                }
                 cleaned.append(group)
-            } else {
-                let handler: [String: Any] = [
-                    "name": Self.antigravityHookKey,
-                    "enabled": true,
-                    "type": "command",
-                    "command": commandString(agent: .trae, event: event)
-                ]
-                cleaned.append(handler)
             }
             hooks[event] = cleaned
         }

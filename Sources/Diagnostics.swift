@@ -484,6 +484,42 @@ enum AgentSelfTest {
         try expect(repairedText.contains(binaryPath), "repaired hook should contain current binaryPath")
         try expect(!repairedText.contains(staleExe), "repaired hook should not contain old stale path")
         try expect(repairedText.contains("echo keep-me-repair"), "repair must preserve existing user hooks")
+
+        // Trae CN-only detection, ~/.trae-cn/hooks.json target, and official version=1 nested format
+        let traeCNHome = tempRoot.appendingPathComponent("home-trae-cn")
+        let traeCNAppSupport = traeCNHome.appendingPathComponent("Library/Application Support/Trae CN")
+        try fm.createDirectory(at: traeCNAppSupport, withIntermediateDirectories: true)
+        let traeCNInstaller = AgentHookInstaller(homeDirectory: traeCNHome, executablePath: binaryPath)
+        try expect(traeCNInstaller.isAgentDetected(.trae), "Trae CN should be detected via Application Support/Trae CN")
+        let cnHookURL = traeCNHome.appendingPathComponent(".trae-cn/hooks.json")
+        let intlHookURL = traeCNHome.appendingPathComponent(".trae/hooks.json")
+        try expect(traeCNInstaller.configURL(for: .trae).path == cnHookURL.path, "Trae CN should resolve to ~/.trae-cn/hooks.json")
+        try traeCNInstaller.install(agent: .trae)
+        try expect(fm.fileExists(atPath: cnHookURL.path), "~/.trae-cn/hooks.json should be created")
+        try expect(!fm.fileExists(atPath: intlHookURL.path), "~/.trae/hooks.json must not be created for Trae CN-only home")
+        let cnRaw = try JSONSerialization.jsonObject(with: Data(contentsOf: cnHookURL)) as? [String: Any]
+        try expect((cnRaw?["version"] as? Int) == 1, "Trae CN hooks.json should include version=1")
+        let cnHooks = cnRaw?["hooks"] as? [String: Any]
+        let cnPostTool = cnHooks?["PostToolUse"] as? [[String: Any]]
+        try expect((cnPostTool?.first?["matcher"] as? String) == "*", "Trae CN PostToolUse should include matcher=*")
+        try expect(cnPostTool?.first?["hooks"] is [[String: Any]], "Trae CN default hooks should use nested hooks array")
+        try expect(traeCNInstaller.status(for: .trae).hookInstalled, "Trae CN status should report hookInstalled=true")
+        try expect(!traeCNInstaller.status(for: .trae).hookNeedsRepair, "Trae CN status should not need repair")
+        try expect(try traeCNInstaller.uninstall(agent: .trae), "Trae CN uninstall should return true")
+        try expect(!traeCNInstaller.status(for: .trae).hookInstalled, "Trae CN should be uninstalled cleanly")
+
+        // Dual Trae + Trae CN installation & removal
+        let dualTraeHome = tempRoot.appendingPathComponent("home-trae-dual")
+        try fm.createDirectory(at: dualTraeHome.appendingPathComponent(".trae"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: dualTraeHome.appendingPathComponent(".trae-cn"), withIntermediateDirectories: true)
+        let dualInstaller = AgentHookInstaller(homeDirectory: dualTraeHome, executablePath: binaryPath)
+        try expect(dualInstaller.configURLs(for: .trae).count == 2, "dual Trae home should target both configs")
+        try dualInstaller.install(agent: .trae)
+        try expect(fm.fileExists(atPath: dualTraeHome.appendingPathComponent(".trae/hooks.json").path), "dual install missing .trae/hooks.json")
+        try expect(fm.fileExists(atPath: dualTraeHome.appendingPathComponent(".trae-cn/hooks.json").path), "dual install missing .trae-cn/hooks.json")
+        try expect(!dualInstaller.status(for: .trae).hookNeedsRepair, "dual install should satisfy both configs")
+        try expect(try dualInstaller.uninstall(agent: .trae), "dual uninstall should return true")
+        try expect(!dualInstaller.status(for: .trae).hookInstalled, "dual uninstall should clear both configs")
     }
 
     private static func testHookCLISubprocess(tempRoot: URL, binaryPath: String) throws {
