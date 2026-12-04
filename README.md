@@ -143,7 +143,7 @@ ScreenStay 以**零侵入、零敏感权限**方式支持以下 8 个主流 AI A
 | Cursor | `~/.cursor/hooks.json` | — |
 | DeepSeek Harness | `~/.dsh/screenstay-hooks.json`（可选挂载 Cordis） | `~/.dsh/sessions/`（默认零配置） |
 | WorkBuddy | `~/.workbuddy/settings.json` | — |
-| Trae / Trae CN | `~/.trae/hooks.json`、`~/.trae-cn/hooks.json` | — |
+| Trae / Trae CN | `~/.trae/hooks.json`、`~/.trae-cn/hooks.json`（需在 Trae 设置开启全局 Hooks） | `~/Library/Application Support/Trae*/logs/`（默认零配置） |
 
 ### 机制与可靠性保护
 

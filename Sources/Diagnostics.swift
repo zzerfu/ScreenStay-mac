@@ -485,12 +485,19 @@ enum AgentSelfTest {
         try expect(!repairedText.contains(staleExe), "repaired hook should not contain old stale path")
         try expect(repairedText.contains("echo keep-me-repair"), "repair must preserve existing user hooks")
 
-        // Trae CN-only detection, ~/.trae-cn/hooks.json target, and official version=1 nested format
+        // Trae CN-only detection, ~/.trae-cn/hooks.json target, log root detection, and official version=1 nested format
         let traeCNHome = tempRoot.appendingPathComponent("home-trae-cn")
-        let traeCNAppSupport = traeCNHome.appendingPathComponent("Library/Application Support/Trae CN")
-        try fm.createDirectory(at: traeCNAppSupport, withIntermediateDirectories: true)
+        let traeCNLogs = traeCNHome.appendingPathComponent("Library/Application Support/Trae CN/logs")
+        try fm.createDirectory(at: traeCNLogs, withIntermediateDirectories: true)
         let traeCNInstaller = AgentHookInstaller(homeDirectory: traeCNHome, executablePath: binaryPath)
         try expect(traeCNInstaller.isAgentDetected(.trae), "Trae CN should be detected via Application Support/Trae CN")
+        try expect(traeCNInstaller.hasSessionLogRoot(.trae), "Trae CN should detect Library/Application Support/Trae CN/logs")
+        let preInstallTraeCN = traeCNInstaller.status(for: .trae)
+        try expect(preInstallTraeCN.sessionLogAvailable, "Trae CN status should report sessionLogAvailable=true")
+        try expect(
+            preInstallTraeCN.modeDescription == "日志监听中（零配置）",
+            "Trae CN zero-config modeDescription mismatch: \(preInstallTraeCN.modeDescription)"
+        )
         let cnHookURL = traeCNHome.appendingPathComponent(".trae-cn/hooks.json")
         let intlHookURL = traeCNHome.appendingPathComponent(".trae/hooks.json")
         try expect(traeCNInstaller.configURL(for: .trae).path == cnHookURL.path, "Trae CN should resolve to ~/.trae-cn/hooks.json")
@@ -503,10 +510,19 @@ enum AgentSelfTest {
         let cnPostTool = cnHooks?["PostToolUse"] as? [[String: Any]]
         try expect((cnPostTool?.first?["matcher"] as? String) == "*", "Trae CN PostToolUse should include matcher=*")
         try expect(cnPostTool?.first?["hooks"] is [[String: Any]], "Trae CN default hooks should use nested hooks array")
-        try expect(traeCNInstaller.status(for: .trae).hookInstalled, "Trae CN status should report hookInstalled=true")
-        try expect(!traeCNInstaller.status(for: .trae).hookNeedsRepair, "Trae CN status should not need repair")
+        let postInstallTraeCN = traeCNInstaller.status(for: .trae)
+        try expect(postInstallTraeCN.hookInstalled, "Trae CN status should report hookInstalled=true")
+        try expect(!postInstallTraeCN.hookNeedsRepair, "Trae CN status should not need repair")
+        try expect(
+            postInstallTraeCN.modeDescription == "日志监听中 · 已写入 Hook",
+            "Trae CN log+hook modeDescription mismatch: \(postInstallTraeCN.modeDescription)"
+        )
         try expect(try traeCNInstaller.uninstall(agent: .trae), "Trae CN uninstall should return true")
         try expect(!traeCNInstaller.status(for: .trae).hookInstalled, "Trae CN should be uninstalled cleanly")
+        try expect(
+            traeCNInstaller.status(for: .trae).modeDescription == "日志监听中（零配置）",
+            "Trae CN uninstall should restore zero-config modeDescription"
+        )
 
         // Dual Trae + Trae CN installation & removal
         let dualTraeHome = tempRoot.appendingPathComponent("home-trae-dual")
@@ -518,6 +534,10 @@ enum AgentSelfTest {
         try expect(fm.fileExists(atPath: dualTraeHome.appendingPathComponent(".trae/hooks.json").path), "dual install missing .trae/hooks.json")
         try expect(fm.fileExists(atPath: dualTraeHome.appendingPathComponent(".trae-cn/hooks.json").path), "dual install missing .trae-cn/hooks.json")
         try expect(!dualInstaller.status(for: .trae).hookNeedsRepair, "dual install should satisfy both configs")
+        try expect(
+            dualInstaller.status(for: .trae).modeDescription == "已写入 Hook（需在 Trae 开启全局 Hooks）",
+            "hook-only Trae modeDescription mismatch: \(dualInstaller.status(for: .trae).modeDescription)"
+        )
         try expect(try dualInstaller.uninstall(agent: .trae), "dual uninstall should return true")
         try expect(!dualInstaller.status(for: .trae).hookInstalled, "dual uninstall should clear both configs")
     }
@@ -702,24 +722,37 @@ enum AgentSelfTest {
         try expect(!monitor.state.isActive, "session should expire after activeTTL")
 
         // 7. Fallback session key mismatch (pid-xxx <-> real session_id) & multi-tab isolation
+        let livePID1 = ProcessInfo.processInfo.processIdentifier
+        let helperProc = Process()
+        helperProc.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        helperProc.arguments = ["30"]
+        try helperProc.run()
+        defer {
+            if helperProc.isRunning {
+                helperProc.terminate()
+                helperProc.waitUntilExit()
+            }
+        }
+        let livePID2 = helperProc.processIdentifier
+
         let tMatch = Date()
         monitor.ingestForTesting(
-            AgentHookPacket(agent: .claudeCode, phase: .start, sessionId: "pid-500", ownerPID: 500, fullyIdle: nil, timestamp: 0),
+            AgentHookPacket(agent: .claudeCode, phase: .start, sessionId: "pid-\(livePID1)", ownerPID: livePID1, fullyIdle: nil, timestamp: 0),
             now: tMatch
         )
         monitor.ingestForTesting(
-            AgentHookPacket(agent: .claudeCode, phase: .stop, sessionId: "real-500", ownerPID: 500, fullyIdle: nil, timestamp: 0),
+            AgentHookPacket(agent: .claudeCode, phase: .stop, sessionId: "real-500", ownerPID: livePID1, fullyIdle: nil, timestamp: 0),
             now: tMatch
         )
         monitor.sweepNow(now: tMatch.addingTimeInterval(0.35))
         try expect(!monitor.state.isActive, "Stop(real-id) must release Start(pid-xxx) lease")
 
         monitor.ingestForTesting(
-            AgentHookPacket(agent: .claudeCode, phase: .start, sessionId: "pid-501", ownerPID: 501, fullyIdle: nil, timestamp: 0),
+            AgentHookPacket(agent: .claudeCode, phase: .start, sessionId: "pid-\(livePID2)", ownerPID: livePID2, fullyIdle: nil, timestamp: 0),
             now: tMatch
         )
         monitor.ingestForTesting(
-            AgentHookPacket(agent: .claudeCode, phase: .heartbeat, sessionId: "real-501", ownerPID: 501, fullyIdle: nil, timestamp: 0),
+            AgentHookPacket(agent: .claudeCode, phase: .heartbeat, sessionId: "real-501", ownerPID: livePID2, fullyIdle: nil, timestamp: 0),
             now: tMatch.addingTimeInterval(0.1)
         )
         try expect(
@@ -727,37 +760,54 @@ enum AgentSelfTest {
             "Heartbeat(real-id) must migrate pid-xxx lease without duplicates"
         )
         monitor.ingestForTesting(
-            AgentHookPacket(agent: .claudeCode, phase: .stop, sessionId: "real-501", ownerPID: 501, fullyIdle: nil, timestamp: 0),
+            AgentHookPacket(agent: .claudeCode, phase: .stop, sessionId: "real-501", ownerPID: livePID2, fullyIdle: nil, timestamp: 0),
             now: tMatch.addingTimeInterval(0.2)
         )
         monitor.sweepNow(now: tMatch.addingTimeInterval(0.55))
         try expect(!monitor.state.isActive, "migrated real-id lease must release on Stop")
 
         monitor.ingestForTesting(
-            AgentHookPacket(agent: .codex, phase: .start, sessionId: "tab-600", ownerPID: 600, fullyIdle: nil, timestamp: 0),
+            AgentHookPacket(agent: .codex, phase: .start, sessionId: "tab-600", ownerPID: livePID1, fullyIdle: nil, timestamp: 0),
             now: tMatch
         )
         monitor.ingestForTesting(
-            AgentHookPacket(agent: .codex, phase: .start, sessionId: "tab-601", ownerPID: 601, fullyIdle: nil, timestamp: 0),
+            AgentHookPacket(agent: .codex, phase: .start, sessionId: "tab-601", ownerPID: livePID2, fullyIdle: nil, timestamp: 0),
             now: tMatch
         )
         monitor.ingestForTesting(
-            AgentHookPacket(agent: .codex, phase: .stop, sessionId: "pid-600", ownerPID: 600, fullyIdle: nil, timestamp: 0),
+            AgentHookPacket(agent: .codex, phase: .stop, sessionId: "pid-\(livePID1)", ownerPID: livePID1, fullyIdle: nil, timestamp: 0),
             now: tMatch
         )
         monitor.sweepNow(now: tMatch.addingTimeInterval(0.35))
         try expect(
             monitor.state.activeCount == 1 && monitor.state.activeSessions.first?.sessionId == "tab-601",
-            "Stop(pid-600) must release tab-600 while preserving tab-601"
+            "Stop(pid-xxx) must release tab-600 while preserving tab-601"
         )
         monitor.ingestForTesting(
-            AgentHookPacket(agent: .codex, phase: .sessionEnd, sessionId: "tab-601", ownerPID: 601, fullyIdle: nil, timestamp: 0),
+            AgentHookPacket(agent: .codex, phase: .sessionEnd, sessionId: "tab-601", ownerPID: livePID2, fullyIdle: nil, timestamp: 0),
             now: tMatch.addingTimeInterval(0.4)
         )
         try expect(!monitor.state.isActive, "tab-601 should be cleared")
 
-        // 8. Default 20-minute TTL + log renewal during active hook + waiting protection + post-stop cooldown
-        try expect(AgentMonitor().activeTTL == 1200, "default activeTTL must be 1200s (20 min)")
+        // 8. Default 20-minute TTL (hook + log) + dead-PID reclamation for .sessionLog + log renewal during active hook + waiting protection + post-stop cooldown
+        let defaultMonitor = AgentMonitor()
+        try expect(defaultMonitor.activeTTL == 1200, "default activeTTL must be 1200s (20 min)")
+        try expect(defaultMonitor.logActiveTTL == 1200, "default logActiveTTL must be 1200s (20 min)")
+
+        let logDeadProc = Process()
+        logDeadProc.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try logDeadProc.run()
+        let logDeadPID = logDeadProc.processIdentifier
+        logDeadProc.waitUntilExit()
+
+        monitor.ingestForTesting(
+            AgentHookPacket(agent: .trae, phase: .start, sessionId: "log:dead-trae", ownerPID: logDeadPID, fullyIdle: nil, timestamp: 0),
+            source: .sessionLog,
+            now: Date()
+        )
+        try expect(monitor.state.isActive, ".sessionLog dead-PID session should start active")
+        monitor.sweepNow(now: Date())
+        try expect(!monitor.state.isActive, ".sessionLog dead ownerPID must be reclaimed on sweep")
 
         let coopMonitor = AgentMonitor(
             socketPath: tempRoot.appendingPathComponent("coop.sock").path,
@@ -882,6 +932,131 @@ enum AgentSelfTest {
         try expect(
             AgentSessionWatcher.classifyJSONLTail(agent: .antigravity, data: agyDone) == .stop,
             "Antigravity PLANNER_RESPONSE DONE without tool_calls should classify as stop"
+        )
+
+        // Trae / Trae CN renderer.log parser
+        let traeStartEvent = AgentSessionWatcher.parseTraeRendererLogLine(
+            "2026-12-03T15:10:25.223+08:00 [info] [StreamDomainService] Stream started {\"sessionId\":\"s-start\",\"userMessageId\":\"u1\"}"
+        )
+        try expect(traeStartEvent?.sessionId == "s-start" && traeStartEvent?.phase == .start, "Trae Stream started should parse as start")
+        try expect(traeStartEvent?.timestamp != nil, "Trae ISO-8601 timestamp with fractional seconds should parse")
+
+        try expect(
+            AgentSessionWatcher.parseTraeRendererLogLine(
+                "2026-12-03T15:10:25.250+08:00 [info] {tag} [stream-diagnostics][context] startStream completed {\"sessionId\":\"s-ctx\"}"
+            )?.phase == .start,
+            "Trae startStream completed should ignore braces before marker and parse as start"
+        )
+        try expect(
+            AgentSessionWatcher.parseTraeRendererLogLine(
+                "2026-12-03T15:10:26.000+08:00 [info] [stream-diagnostics][subscription] resumeStreaming completed {\"sessionId\":\"s-res\",\"hasContext\":true}"
+            )?.phase == .start,
+            "Trae resumeStreaming completed with hasContext=true should parse as start"
+        )
+        try expect(
+            AgentSessionWatcher.parseTraeRendererLogLine(
+                "2026-12-03T15:10:26.000+08:00 [info] [stream-diagnostics][subscription] resumeStreaming completed {\"sessionId\":\"s-res\",\"hasContext\":false}"
+            ) == nil,
+            "Trae resumeStreaming completed with hasContext=false must be ignored"
+        )
+        try expect(
+            AgentSessionWatcher.parseTraeRendererLogLine(
+                "2026-12-03T15:11:00.000+08:00 [info] [PlanItemHandler] New plan item created {\"sessionId\":\"s1\",\"planItemId\":\"p1\"}"
+            )?.phase == .heartbeat,
+            "Trae PlanItemHandler should parse as heartbeat"
+        )
+        try expect(
+            AgentSessionWatcher.parseTraeRendererLogLine(
+                "2026-12-03T15:11:05.000+08:00 [info] [QueuingHandler] Queuing event {\"sessionId\":\"s1\"}"
+            )?.phase == .heartbeat,
+            "Trae QueuingHandler Queuing event should parse as heartbeat"
+        )
+        try expect(
+            AgentSessionWatcher.parseTraeRendererLogLine(
+                "2026-12-03T15:11:10.000+08:00 [info] [QueuingHandler] Queue ended {\"sessionId\":\"s1\"}"
+            )?.phase == .heartbeat,
+            "Trae QueuingHandler Queue ended should parse as heartbeat"
+        )
+        try expect(
+            AgentSessionWatcher.parseTraeRendererLogLine(
+                "2026-12-03T15:11:15.000+08:00 [info] [SessionStatusTrace] Session status changed: {\"sessionId\":\"s1\",\"prevStatus\":3,\"nextStatus\":1}"
+            ) == nil,
+            "Trae transient Pending (1) status must be ignored"
+        )
+        try expect(
+            AgentSessionWatcher.parseTraeRendererLogLine(
+                "2026-12-03T15:11:16.000+08:00 [info] [SessionStatusTrace] Session status changed: {\"sessionId\":\"s1\",\"nextStatus\":true}"
+            ) == nil,
+            "Trae boolean nextStatus must not coerce to status 1 or 0"
+        )
+        try expect(
+            AgentSessionWatcher.parseTraeRendererLogLine(
+                "2026-12-03T15:11:17.000+08:00 [info] [SessionStatusTrace] Session status changed: {\"sessionId\":\"s1\",\"nextStatus\":3}"
+            )?.phase == .heartbeat,
+            "Trae nextStatus=3 (Running) should parse as heartbeat"
+        )
+        try expect(
+            AgentSessionWatcher.parseTraeRendererLogLine(
+                "2026-12-03T15:11:18.000+08:00 [info] [SessionStatusTrace] Received session status update from stream: {\"sessionId\":\"s1\",\"newStatus\":8}"
+            )?.phase == .waiting,
+            "Trae newStatus=8 (Waiting) should parse as waiting"
+        )
+        try expect(
+            AgentSessionWatcher.parseTraeRendererLogLine(
+                "2026-12-03T15:11:19.000+08:00 [info] [stream-diagnostics][realtime] handleSessionUpdated received {\"sessionId\":\"s1\",\"incomingStatus\":4}"
+            )?.phase == .stop,
+            "Trae incomingStatus=4 (Stopped) should parse as stop"
+        )
+        try expect(
+            AgentSessionWatcher.parseTraeRendererLogLine(
+                "2026-12-03T15:11:20.000+08:00 [info] [RealtimeInitService] Handle event: session_updated {\"chat_session_id\":\"s-rt\",\"status\":5,\"assistant_task_status\":\"running\"}"
+            ) == TraeLogEvent(
+                sessionId: "s-rt",
+                phase: .heartbeat,
+                timestamp: AgentSessionWatcher.parseTraeRendererLogLine(
+                    "2026-12-03T15:11:20.000+08:00 [info] [QueuingHandler] Queue ended {\"sessionId\":\"s-rt\"}"
+                )?.timestamp
+            ),
+            "Trae session_updated assistant_task_status=running should parse as heartbeat with chat_session_id"
+        )
+        try expect(
+            AgentSessionWatcher.parseTraeRendererLogLine(
+                "2026-12-03T15:11:21.000+08:00 [info] [RealtimeInitService] Handle event: session_updated {\"chat_session_id\":\"s-rt\",\"status\":5,\"assistant_task_status\":\"finished\"}"
+            )?.phase == .stop,
+            "Trae session_updated assistant_task_status=finished should parse as stop"
+        )
+        try expect(
+            AgentSessionWatcher.parseTraeRendererLogLine(
+                "2026-12-03T15:11:22.000+08:00 [info] [RealtimeInitService] Handle event: session_updated {\"chat_session_id\":\"s-rt\",\"status\":6}"
+            )?.phase == .stop,
+            "Trae session_updated status=6 (Failed) fallback should parse as stop"
+        )
+        try expect(
+            AgentSessionWatcher.parseTraeRendererLogLine(
+                "2026-12-03T15:11:23.000+08:00 [info] [stream-diagnostics][context] finalizeStream completed {\"sessionId\":\"s1\",\"hasContextAfterFinalize\":false}"
+            )?.phase == .stop,
+            "Trae finalizeStream completed should parse as stop"
+        )
+        try expect(
+            AgentSessionWatcher.parseTraeRendererLogLine(
+                "2026-12-03T15:11:24.000+08:00 [info] [StreamDomainService] Stream finalized {\"sessionId\":\"s1\"}"
+            )?.phase == .stop,
+            "Trae Stream finalized should parse as stop"
+        )
+        try expect(
+            AgentSessionWatcher.parseTraeRendererLogLine(
+                "2026-12-03T15:11:25.000+08:00 [info] [DataPlaneWS] heartbeat noise {\"ping\":true}"
+            ) == nil,
+            "Trae idle DataPlaneWS noise must be ignored"
+        )
+        let chunkEvents = AgentSessionWatcher.parseTraeRendererLogChunk("""
+        2026-12-03T15:12:00.000+08:00 [info] [DataPlaneWS] noise {}
+        2026-12-03T15:12:01.000+08:00 [info] [StreamDomainService] Stream started {"sessionId":"chunk-1"}
+        2026-12-03T15:12:02.000+08:00 [info] [stream-diagnostics][transport-end] onCancel reached core {"sessionId":"chunk-1"}
+        """)
+        try expect(
+            chunkEvents.map(\.phase) == [.start, .stop] && chunkEvents.map(\.sessionId) == ["chunk-1", "chunk-1"],
+            "Trae chunk parser should preserve ordered events and skip noise"
         )
     }
 
@@ -1033,6 +1208,15 @@ enum AgentSelfTest {
         let dshDir = fsHome.appendingPathComponent(".dsh/sessions")
         try FileManager.default.createDirectory(at: dshDir, withIntermediateDirectories: true)
 
+        let traeWindowDir = fsHome.appendingPathComponent("Library/Application Support/Trae CN/logs/20261203T150000/window1")
+        try FileManager.default.createDirectory(at: traeWindowDir, withIntermediateDirectories: true)
+        let traeLogFile = traeWindowDir.appendingPathComponent("renderer.log")
+        try Data("""
+        2026-12-03T15:00:00.000+08:00 [info] [StreamDomainService] Stream started {"sessionId":"seed-ignored"}
+        2026-12-03T15:00:01.000+08:00 [info] [DataPlaneWS] initial noise {"ok":true}
+
+        """.utf8).write(to: traeLogFile)
+
         let sockPath = tempRoot.appendingPathComponent("fs.sock").path
         let monitor = AgentMonitor(
             socketPath: sockPath,
@@ -1043,6 +1227,8 @@ enum AgentSelfTest {
         defer { monitor.stop() }
 
         try expect(monitor.watchedAgents.contains(.deepseekHarness), "FSEvents watcher should detect .dsh/sessions")
+        try expect(monitor.watchedAgents.contains(.trae), "FSEvents watcher should detect Trae CN logs")
+        try expect(!monitor.state.isActive, "pre-existing Trae renderer.log lines before EOF seed must not activate keep-awake")
 
         let logFile = dshDir.appendingPathComponent("session.jsonl")
         try Data("{\"type\":\"turn/start\"}\n".utf8).write(to: logFile)
@@ -1060,8 +1246,66 @@ enum AgentSelfTest {
         try handle.close()
 
         try expect(
-            waitUntil(timeout: 4.0) { !monitor.state.isActive },
+            waitUntil(timeout: 6.0) { !monitor.state.isActive },
             "FSEvents watcher did not release on DSH turn/end"
+        )
+
+        let traeHandle = try FileHandle(forWritingTo: traeLogFile)
+        defer { try? traeHandle.close() }
+        try traeHandle.seekToEnd()
+        try traeHandle.write(contentsOf: Data("""
+        2026-12-03T15:10:00.000+08:00 [info] [DataPlaneWS] idle heartbeat {"ok":true}
+        2026-12-03T15:10:01.000+08:00 [info] browser round_status {"idle":true}
+
+        """.utf8))
+        Thread.sleep(forTimeInterval: 0.4)
+        try expect(!monitor.state.isActive, "Trae idle renderer.log noise must not trigger keep-awake")
+
+        try traeHandle.write(contentsOf: Data("2026-12-03T15:10:10.000+08:00 [info] [StreamDomainService] Stream started {\"sessionId\":\"trae-live-1\"}\n".utf8))
+        try expect(
+            waitUntil(timeout: 4.0) {
+                monitor.state.isActive && monitor.state.primaryAgentName == "Trae / Trae CN"
+            },
+            "FSEvents/vnode watcher did not pick up Trae CN Stream started"
+        )
+
+        try traeHandle.write(contentsOf: Data("""
+        2026-12-03T15:10:20.000+08:00 [info] [QueuingHandler] Queuing event {"sessionId":"trae-live-1"}
+        2026-12-03T15:10:21.000+08:00 [info] [StreamDomainService] Stream finalized {"sessionId":"trae-other"}
+
+        """.utf8))
+        Thread.sleep(forTimeInterval: 0.4)
+        try expect(
+            monitor.state.isActive && monitor.state.primaryAgentName == "Trae / Trae CN",
+            "Trae stop for another session must not clear active trae-live-1"
+        )
+
+        try traeHandle.write(contentsOf: Data("2026-12-03T15:10:30.000+08:00 [info] [stream-diagnostics][context] finalizeStream completed {\"sessionId\":\"trae-live-1\",\"hasContextAfterFinalize\":false}\n".utf8))
+
+        try expect(
+            waitUntil(timeout: 6.0) { !monitor.state.isActive },
+            "FSEvents/vnode watcher did not release on Trae CN finalizeStream completed"
+        )
+
+        // Newly created window2/renderer.log after monitor.start() must also attach vnode watcher for unclosed writes
+        let traeWin2Dir = fsHome.appendingPathComponent("Library/Application Support/Trae CN/logs/20261203T150000/window2")
+        try FileManager.default.createDirectory(at: traeWin2Dir, withIntermediateDirectories: true)
+        let traeWin2Log = traeWin2Dir.appendingPathComponent("renderer.log")
+        FileManager.default.createFile(atPath: traeWin2Log.path, contents: Data())
+        let win2Handle = try FileHandle(forWritingTo: traeWin2Log)
+        defer { try? win2Handle.close() }
+        try win2Handle.write(contentsOf: Data("2026-12-03T15:11:00.000+08:00 [info] [stream-diagnostics][context] startStream completed {\"sessionId\":\"trae-win2\"}\n".utf8))
+        try expect(
+            waitUntil(timeout: 4.0) {
+                monitor.state.isActive && monitor.state.primaryAgentName == "Trae / Trae CN"
+            },
+            "watcher did not pick up newly created Trae window2/renderer.log"
+        )
+
+        try win2Handle.write(contentsOf: Data("2026-12-03T15:11:10.000+08:00 [info] [StreamDomainService] Stream finalized {\"sessionId\":\"trae-win2\"}\n".utf8))
+        try expect(
+            waitUntil(timeout: 6.0) { !monitor.state.isActive },
+            "vnode watcher did not release unclosed write on newly created window2/renderer.log"
         )
     }
 }

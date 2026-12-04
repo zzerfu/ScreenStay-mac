@@ -140,6 +140,18 @@ final class AgentHookInstaller {
             } else {
                 description = "未检测到"
             }
+        } else if agent == .trae {
+            if hookInstalled && logAvailable {
+                description = "日志监听中 · 已写入 Hook"
+            } else if logAvailable {
+                description = "日志监听中（零配置）"
+            } else if hookInstalled {
+                description = "已写入 Hook（需在 Trae 开启全局 Hooks）"
+            } else if detected {
+                description = "未接入"
+            } else {
+                description = "未检测到"
+            }
         } else if hookInstalled {
             description = "Hook 已接入"
         } else if logAvailable {
@@ -437,7 +449,15 @@ final class AgentHookInstaller {
             ]
         case .gemini:
             relatives = [".gemini/tmp"]
-        case .cursor, .workbuddy, .trae:
+        case .trae:
+            relatives = [
+                "Library/Application Support/Trae CN/logs",
+                "Library/Application Support/TRAE CN/logs",
+                "Library/Application Support/TraeCN/logs",
+                "Library/Application Support/Trae/logs",
+                "Library/Application Support/TRAE/logs"
+            ]
+        case .cursor, .workbuddy:
             return false
         }
 

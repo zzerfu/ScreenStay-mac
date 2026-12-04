@@ -529,6 +529,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let result = try hookInstaller.install(agent: agent)
                 if let snippet = result.yamlSnippet {
                     showDeepSeekSnippetAlert(configPath: result.configPath, snippet: snippet)
+                } else if agent == .trae {
+                    showTraeHookNoteAlert(configPath: result.configPath)
                 }
             }
             refreshMenu()
@@ -713,6 +715,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(snippet, forType: .string)
         }
+    }
+
+    private func showTraeHookNoteAlert(configPath: String) {
+        showAlert(
+            style: .informational,
+            title: "Trae Hook 已写入",
+            message: """
+            ScreenStay 已默认通过 Trae 本地运行日志零配置监听任务状态，无需额外配置即可触发防熄屏。
+
+            已同时将 Hook 配置写入：
+            \(configPath)
+
+            如需启用 Trae 原生 Hook 通道以获得更精确的用户等待/立即结束信号，请在 Trae 中打开「设置 → Hooks → 全局」开关（默认关闭）。
+            """
+        )
     }
 
     private func showAlert(style: NSAlert.Style, title: String, message: String) {

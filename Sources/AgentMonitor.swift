@@ -53,7 +53,7 @@ final class AgentMonitor {
         activeTTL: TimeInterval = 1200,
         waitingGraceTTL: TimeInterval = 120,
         stopDebounce: TimeInterval = 3.0,
-        logActiveTTL: TimeInterval = 300,
+        logActiveTTL: TimeInterval = 1200,
         logPulseTTL: TimeInterval = 45,
         maxChildExtensionCeiling: TimeInterval = 3600,
         sweepInterval: TimeInterval = 2.0,
@@ -496,6 +496,7 @@ final class AgentMonitor {
             }
 
             if now >= session.expiresAt.addingTimeInterval(-30),
+               session.source == .hook,
                !session.isWaitingForUser,
                session.pendingStopAt == nil,
                session.ownerPID > 1,
