@@ -66,7 +66,7 @@ ScreenStay 默认运行在**严格模式**：媒体方面只识别 macOS 右上�
 
 ### 方式一：下载 DMG 安装包（推荐）
 
-1. 前往 [GitHub Releases](https://github.com/zzerfu/ScreenStay-mac/releases/latest) 下载 `ScreenStay-1.3.3.dmg`（亦可直接获取仓库内 [dist/ScreenStay-1.3.3.dmg](dist/ScreenStay-1.3.3.dmg)）。
+1. 前往 [GitHub Releases](https://github.com/zzerfu/ScreenStay-mac/releases/latest) 下载 `ScreenStay-1.3.3.dmg`）。
 2. 双击 DMG，将 **ScreenStay** 拖入「应用程序」文件夹。
 3. 打开应用，菜单栏右上角会出现显示器图标。
 
