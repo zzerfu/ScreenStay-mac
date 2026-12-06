@@ -66,7 +66,8 @@ final class AgentHookInstaller {
     }
 
     func configURL(for agent: AgentKind) -> URL {
-        configURLs(for: agent)[0]
+        configURLs(for: agent).first
+            ?? homeDirectory.appendingPathComponent("Library/Application Support/DoubaoWork/sdk_storage/log")
     }
 
     func configURLs(for agent: AgentKind) -> [URL] {
@@ -75,8 +76,6 @@ final class AgentHookInstaller {
             return [homeDirectory.appendingPathComponent(".claude/settings.json")]
         case .codex:
             return [homeDirectory.appendingPathComponent(".codex/hooks.json")]
-        case .gemini:
-            return [homeDirectory.appendingPathComponent(".gemini/settings.json")]
         case .antigravity:
             return [homeDirectory.appendingPathComponent(".gemini/config/hooks.json")]
         case .cursor:
@@ -100,11 +99,39 @@ final class AgentHookInstaller {
                 urls.append(intlURL)
             }
             return urls
+        case .doubaoWork:
+            return []
         }
     }
 
     func status(for agent: AgentKind) -> AgentIntegrationStatus {
         let detected = isAgentDetected(agent)
+        let logAvailable = hasSessionLogRoot(agent)
+
+        if !agent.supportsHooks {
+            let logPath = homeDirectory
+                .appendingPathComponent("Library/Application Support/DoubaoWork/sdk_storage/log")
+                .path
+            let description: String
+            if logAvailable {
+                description = "日志监听中（零配置）"
+            } else if detected {
+                description = "已检测到（等待运行日志）"
+            } else {
+                description = "未检测到"
+            }
+            return AgentIntegrationStatus(
+                agent: agent,
+                detected: detected,
+                hookInstalled: false,
+                hookNeedsRepair: false,
+                sessionLogAvailable: logAvailable,
+                configPath: logPath,
+                modeDescription: description,
+                yamlSnippet: nil
+            )
+        }
+
         let urls = configURLs(for: agent)
         var installedCount = 0
         var anyStale = false
@@ -121,7 +148,6 @@ final class AgentHookInstaller {
 
         let hookInstalled = installedCount > 0
         let hookNeedsRepair = hookInstalled && (anyStale || installedCount < urls.count)
-        let logAvailable = hasSessionLogRoot(agent)
         let configPath = urls.map(\.path).joined(separator: ", ")
         let snippet = agent == .deepseekHarness ? deepSeekSnippet(configPath: configPath) : nil
 
@@ -180,6 +206,12 @@ final class AgentHookInstaller {
 
     @discardableResult
     func install(agent: AgentKind) throws -> AgentInstallResult {
+        guard agent.supportsHooks else {
+            throw AgentInstallerError.unsupportedStructure(
+                path: configURL(for: agent).path,
+                detail: "豆包工作通过本地运行日志零配置监听，无需写入 Hook"
+            )
+        }
         let urls = configURLs(for: agent)
         var prepared: [(url: URL, root: [String: Any])] = []
 
@@ -193,8 +225,6 @@ final class AgentHookInstaller {
                 ], timeoutSeconds: 5, path: url.path)
             case .codex:
                 try installCodexStyle(into: &root, path: url.path)
-            case .gemini:
-                try installGeminiStyle(into: &root, path: url.path)
             case .antigravity:
                 try installAntigravityStyle(into: &root, path: url.path)
             case .cursor:
@@ -209,6 +239,8 @@ final class AgentHookInstaller {
                 ], timeoutSeconds: 5, path: url.path)
             case .trae:
                 try installTraeStyle(into: &root, path: url.path)
+            case .doubaoWork:
+                break
             }
             prepared.append((url: url, root: root))
         }
@@ -233,6 +265,9 @@ final class AgentHookInstaller {
 
     @discardableResult
     func uninstall(agent: AgentKind) throws -> Bool {
+        guard agent.supportsHooks else {
+            return false
+        }
         let fm = FileManager.default
         let targetURLs: [URL]
         if agent == .trae {
@@ -302,7 +337,7 @@ final class AgentHookInstaller {
         var installed: [AgentInstallResult] = []
         var errors: [(AgentKind, Error)] = []
 
-        for agent in AgentKind.allCases where isAgentDetected(agent) {
+        for agent in AgentKind.allCases where agent.supportsHooks && isAgentDetected(agent) {
             do {
                 let result = try install(agent: agent)
                 installed.append(result)
@@ -410,11 +445,13 @@ final class AgentHookInstaller {
     func isAgentDetected(_ agent: AgentKind) -> Bool {
         switch agent {
         case .claudeCode:
-            return dirExists(".claude") || appExists(["Claude.app"]) || binaryExists(["claude"])
+            return dirExists(".claude")
+                || dirExists("Library/Application Support/Claude")
+                || dirExists("Library/Application Support/Claude-3p")
+                || appExists(["Claude.app"])
+                || binaryExists(["claude"])
         case .codex:
             return dirExists(".codex") || appExists(["ChatGPT.app", "Codex.app"]) || binaryExists(["codex"])
-        case .gemini:
-            return fileExists(".gemini/settings.json") || dirExists(".gemini/tmp") || binaryExists(["gemini"])
         case .antigravity:
             return dirExists(".gemini/config") || dirExists(".gemini/antigravity")
                 || appExists(["Antigravity.app"]) || binaryExists(["agy"])
@@ -428,6 +465,9 @@ final class AgentHookInstaller {
                 || dirExists("Library/Application Support/WorkBuddy")
         case .trae:
             return isTraeCNDetected() || isTraeIntlDetected()
+        case .doubaoWork:
+            return dirExists("Library/Application Support/DoubaoWork")
+                || appExists(["DoubaoWork.app", "豆包工作.app"])
         }
     }
 
@@ -440,15 +480,19 @@ final class AgentHookInstaller {
         case .codex:
             relatives = [".codex/sessions"]
         case .claudeCode:
-            relatives = [".claude/projects"]
+            relatives = [
+                ".claude/projects",
+                "Library/Application Support/Claude/local-agent-mode-sessions",
+                "Library/Application Support/Claude-3p/local-agent-mode-sessions",
+                "Library/Application Support/Claude/claude-code-sessions",
+                "Library/Application Support/Claude-3p/claude-code-sessions"
+            ]
         case .antigravity:
             relatives = [
                 ".gemini/antigravity/brain",
                 ".gemini/antigravity-cli/brain",
                 ".gemini/antigravity-ide/brain"
             ]
-        case .gemini:
-            relatives = [".gemini/tmp"]
         case .trae:
             relatives = [
                 "Library/Application Support/Trae CN/logs",
@@ -457,6 +501,8 @@ final class AgentHookInstaller {
                 "Library/Application Support/Trae/logs",
                 "Library/Application Support/TRAE/logs"
             ]
+        case .doubaoWork:
+            relatives = ["Library/Application Support/DoubaoWork/sdk_storage/log"]
         case .cursor, .workbuddy:
             return false
         }
@@ -657,30 +703,6 @@ final class AgentHookInstaller {
                         "type": "command",
                         "command": commandString(agent: .codex, event: event),
                         "timeout": 5
-                    ]
-                ]
-            ]
-            cleaned.append(group)
-            hooks[event] = cleaned
-        }
-        root["hooks"] = hooks
-    }
-
-    private func installGeminiStyle(into root: inout [String: Any], path: String) throws {
-        let events = ["BeforeAgent", "AfterTool", "AfterAgent", "SessionEnd"]
-        var hooks = try extractHooksDictionary(from: root, path: path)
-        for event in events {
-            let existing = try extractEventArray(from: hooks, event: event, path: path)
-            var dummy = false
-            var cleaned = removeScreenStayEntries(from: existing, changed: &dummy)
-            let group: [String: Any] = [
-                "matcher": "*",
-                "hooks": [
-                    [
-                        "name": Self.antigravityHookKey,
-                        "type": "command",
-                        "command": commandString(agent: .gemini, event: event),
-                        "timeout": 5000
                     ]
                 ]
             ]

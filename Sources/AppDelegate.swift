@@ -369,16 +369,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             )
             item.target = self
             item.representedObject = status.agent.rawValue
-            item.toolTip = status.configPath
-            item.isEnabled = status.detected || status.hookInstalled
-            if status.hookNeedsRepair {
-                item.state = .mixed
-            } else if status.hookInstalled {
-                item.state = .on
-            } else if status.sessionLogAvailable {
-                item.state = .mixed
+            if !status.agent.supportsHooks {
+                item.toolTip = "零配置日志监听：\(status.configPath)"
+                item.isEnabled = status.detected || status.sessionLogAvailable
+                item.state = status.sessionLogAvailable ? .on : .off
             } else {
-                item.state = .off
+                item.toolTip = status.configPath
+                item.isEnabled = status.detected || status.hookInstalled
+                if status.hookNeedsRepair {
+                    item.state = .mixed
+                } else if status.hookInstalled {
+                    item.state = .on
+                } else if status.sessionLogAvailable {
+                    item.state = .mixed
+                } else {
+                    item.state = .off
+                }
             }
             agentSubmenu.addItem(item)
         }
@@ -522,6 +528,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         let status = hookInstaller.status(for: agent)
+        if !agent.supportsHooks {
+            showDoubaoWorkZeroConfigNoteAlert(logPath: status.configPath)
+            return
+        }
         do {
             if status.hookInstalled && !status.hookNeedsRepair {
                 _ = try hookInstaller.uninstall(agent: agent)
@@ -728,6 +738,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             \(configPath)
 
             如需启用 Trae 原生 Hook 通道以获得更精确的用户等待/立即结束信号，请在 Trae 中打开「设置 → Hooks → 全局」开关（默认关闭）。
+            """
+        )
+    }
+
+    private func showDoubaoWorkZeroConfigNoteAlert(logPath: String) {
+        showAlert(
+            style: .informational,
+            title: "豆包工作零配置检测",
+            message: """
+            豆包工作已通过本地运行日志零配置检测任务状态，无需修改任何配置文件即可在执行任务时自动防熄屏，任务结束后自动释放。
+
+            监听日志目录：
+            \(logPath)
             """
         )
     }

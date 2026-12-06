@@ -153,7 +153,7 @@ enum AgentSelfTest {
         defer { try? fm.removeItem(at: tempRoot) }
 
         let tests: [(String, () throws -> Void)] = [
-            ("Hook installer (all 8 agents, idempotency, preservation, uninstall)", {
+            ("Hook installer (7 hook agents + Claude Desktop + DoubaoWork)", {
                 try testHookInstaller(tempRoot: tempRoot, binaryPath: binaryPath)
             }),
             ("Hook CLI stdout & fail-open latency", {
@@ -271,14 +271,6 @@ enum AgentSelfTest {
                     ]
                 ]
             ]),
-            (".gemini/settings.json", [
-                "theme": "dark",
-                "hooks": [
-                    "BeforeAgent": [
-                        ["matcher": "*", "hooks": [["name": "user-gemini", "type": "command", "command": "echo user-gemini"]]]
-                    ]
-                ]
-            ]),
             (".gemini/config/hooks.json", [
                 "user-custom-hook": [
                     "enabled": true,
@@ -317,7 +309,7 @@ enum AgentSelfTest {
 
         let installer = AgentHookInstaller(homeDirectory: fakeHome, executablePath: binaryPath)
 
-        for agent in AgentKind.allCases {
+        for agent in AgentKind.allCases where agent.supportsHooks {
             try installer.install(agent: agent)
             try expect(installer.isHookInstalled(agent), "\(agent.cliName) should report hookInstalled=true")
             // Idempotency check
@@ -343,7 +335,7 @@ enum AgentSelfTest {
         try expect(claudeText.contains("\"sonnet\""), "Claude unrelated setting lost")
 
         // Uninstall all and verify user hooks remain intact
-        for agent in AgentKind.allCases {
+        for agent in AgentKind.allCases where agent.supportsHooks {
             let removed = try installer.uninstall(agent: agent)
             try expect(removed, "uninstall returned false for \(agent.cliName)")
             try expect(!installer.isHookInstalled(agent), "\(agent.cliName) still installed after uninstall")
@@ -540,6 +532,42 @@ enum AgentSelfTest {
         )
         try expect(try dualInstaller.uninstall(agent: .trae), "dual uninstall should return true")
         try expect(!dualInstaller.status(for: .trae).hookInstalled, "dual uninstall should clear both configs")
+
+        // Claude Desktop detection (official Claude + custom 3P Claude-3p)
+        let claudeDesktopHome = tempRoot.appendingPathComponent("home-claude-desktop")
+        try fm.createDirectory(
+            at: claudeDesktopHome.appendingPathComponent("Library/Application Support/Claude/local-agent-mode-sessions"),
+            withIntermediateDirectories: true
+        )
+        let claudeDesktopInstaller = AgentHookInstaller(homeDirectory: claudeDesktopHome, executablePath: binaryPath)
+        try expect(claudeDesktopInstaller.isAgentDetected(.claudeCode), "Claude Desktop should be detected")
+        try expect(claudeDesktopInstaller.hasSessionLogRoot(.claudeCode), "Claude Desktop local-agent-mode-sessions should be detected")
+
+        let claude3pHome = tempRoot.appendingPathComponent("home-claude-3p")
+        try fm.createDirectory(
+            at: claude3pHome.appendingPathComponent("Library/Application Support/Claude-3p/local-agent-mode-sessions"),
+            withIntermediateDirectories: true
+        )
+        let claude3pInstaller = AgentHookInstaller(homeDirectory: claude3pHome, executablePath: binaryPath)
+        try expect(claude3pInstaller.isAgentDetected(.claudeCode), "Claude-3p Desktop should be detected")
+        try expect(claude3pInstaller.hasSessionLogRoot(.claudeCode), "Claude-3p local-agent-mode-sessions should be detected")
+
+        // DoubaoWork zero-config detection & no-op hook install/uninstall safety
+        let doubaoHome = tempRoot.appendingPathComponent("home-doubao")
+        try fm.createDirectory(
+            at: doubaoHome.appendingPathComponent("Library/Application Support/DoubaoWork/sdk_storage/log"),
+            withIntermediateDirectories: true
+        )
+        let doubaoInstaller = AgentHookInstaller(homeDirectory: doubaoHome, executablePath: binaryPath)
+        try expect(doubaoInstaller.isAgentDetected(.doubaoWork), "DoubaoWork should be detected")
+        try expect(doubaoInstaller.hasSessionLogRoot(.doubaoWork), "DoubaoWork sdk_storage/log should be detected")
+        let doubaoStatus = doubaoInstaller.status(for: .doubaoWork)
+        try expect(!doubaoStatus.hookInstalled && !doubaoStatus.hookNeedsRepair, "DoubaoWork should not report hook installed/repair")
+        try expect(doubaoStatus.modeDescription == "日志监听中（零配置）", "DoubaoWork status mismatch: \(doubaoStatus.modeDescription)")
+        let doubaoInstallAll = doubaoInstaller.installAllDetected()
+        try expect(doubaoInstallAll.errors.isEmpty, "installAllDetected must succeed cleanly with DoubaoWork present")
+        try expect(!doubaoInstallAll.installed.contains(where: { $0.agent == .doubaoWork }), "installAllDetected must skip DoubaoWork")
+        try expect(try !doubaoInstaller.uninstall(agent: .doubaoWork), "uninstall(doubaoWork) must return false")
     }
 
     private static func testHookCLISubprocess(tempRoot: URL, binaryPath: String) throws {
@@ -547,7 +575,7 @@ enum AgentSelfTest {
             AgentHookCLI.stdoutResponse(agent: .cursor, rawEvent: "beforeSubmitPrompt") == "{\"continue\":true}",
             "Cursor beforeSubmitPrompt stdout mismatch"
         )
-        for agent in [AgentKind.claudeCode, .codex, .gemini, .antigravity, .workbuddy, .trae] {
+        for agent in [AgentKind.claudeCode, .codex, .antigravity, .workbuddy, .trae] {
             try expect(
                 AgentHookCLI.stdoutResponse(agent: agent, rawEvent: "Stop") == "{}",
                 "\(agent.cliName) stdout mismatch"
@@ -606,7 +634,7 @@ enum AgentSelfTest {
         )
         try expect(
             waitUntil(timeout: 1.5) {
-                monitor.state.isActive && monitor.state.primaryAgentName == "Claude Code"
+                monitor.state.isActive && monitor.state.primaryAgentName == "Claude / Claude Code"
             },
             "Claude start via Unix datagram did not activate monitor"
         )
@@ -706,7 +734,7 @@ enum AgentSelfTest {
         shortProc.waitUntilExit()
 
         monitor.ingestForTesting(
-            AgentHookPacket(agent: .gemini, phase: .start, sessionId: "dead-1", ownerPID: deadPID, fullyIdle: nil, timestamp: 0),
+            AgentHookPacket(agent: .antigravity, phase: .start, sessionId: "dead-1", ownerPID: deadPID, fullyIdle: nil, timestamp: 0),
             now: Date()
         )
         try expect(monitor.state.isActive, "dead PID test session inserted")
@@ -898,6 +926,53 @@ enum AgentSelfTest {
             "Claude end_turn should classify as stop"
         )
 
+        // Claude Desktop audit.jsonl & trailing metadata tolerance
+        let claudeCmdQueued = Data("{\"type\":\"command_lifecycle\",\"state\":\"queued\"}\n".utf8)
+        try expect(
+            AgentSessionWatcher.classifyJSONLTail(agent: .claudeCode, data: claudeCmdQueued) == .heartbeat,
+            "Claude Desktop command_lifecycle queued should classify as heartbeat"
+        )
+        let claudeCmdStarted = Data("{\"type\":\"command_lifecycle\",\"state\":\"started\"}\n".utf8)
+        try expect(
+            AgentSessionWatcher.classifyJSONLTail(agent: .claudeCode, data: claudeCmdStarted) == .heartbeat,
+            "Claude Desktop command_lifecycle started should classify as heartbeat"
+        )
+        let claudeCmdDone = Data("{\"type\":\"command_lifecycle\",\"state\":\"completed\"}\n".utf8)
+        try expect(
+            AgentSessionWatcher.classifyJSONLTail(agent: .claudeCode, data: claudeCmdDone) == .stop,
+            "Claude Desktop command_lifecycle completed should classify as stop"
+        )
+        let claudeSysInit = Data("{\"type\":\"system\",\"subtype\":\"init\"}\n".utf8)
+        try expect(
+            AgentSessionWatcher.classifyJSONLTail(agent: .claudeCode, data: claudeSysInit) == .heartbeat,
+            "Claude Desktop system init should classify as heartbeat"
+        )
+        let claudeSysReq = Data("{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}\n".utf8)
+        try expect(
+            AgentSessionWatcher.classifyJSONLTail(agent: .claudeCode, data: claudeSysReq) == .heartbeat,
+            "Claude Desktop system status requesting should classify as heartbeat"
+        )
+        let claudeThinking = Data("{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\"}]}}\n".utf8)
+        try expect(
+            AgentSessionWatcher.classifyJSONLTail(agent: .claudeCode, data: claudeThinking) == .heartbeat,
+            "Claude Desktop assistant thinking should classify as heartbeat"
+        )
+        let claudeResult = Data("{\"type\":\"result\",\"subtype\":\"success\",\"stop_reason\":\"end_turn\"}\n".utf8)
+        try expect(
+            AgentSessionWatcher.classifyJSONLTail(agent: .claudeCode, data: claudeResult) == .stop,
+            "Claude Desktop result success/end_turn should classify as stop"
+        )
+        let claudeTrailingMeta = Data("""
+        {"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn"}}
+        {"type":"last-prompt","lastPrompt":"hello"}
+        {"type":"mode","mode":"default"}
+        {"type":"cost-state","totalCost":0.01}
+        """.utf8)
+        try expect(
+            AgentSessionWatcher.classifyJSONLTail(agent: .claudeCode, data: claudeTrailingMeta) == .stop,
+            "Claude end_turn followed by trailing metadata lines must still classify as stop"
+        )
+
         // Codex
         let codexStart = Data("{\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_started\"}}\n".utf8)
         try expect(
@@ -1058,6 +1133,81 @@ enum AgentSelfTest {
             chunkEvents.map(\.phase) == [.start, .stop] && chunkEvents.map(\.sessionId) == ["chunk-1", "chunk-1"],
             "Trae chunk parser should preserve ordered events and skip noise"
         )
+
+        // DoubaoWork saman_frontend log parser
+        try expect(
+            AgentSessionWatcher.parseDoubaoFrontendLogLine(
+                "[14405:4349858:1206/190903.739867:INFO:FRONTEND(0)] [neotix]  \"Event: agent_runtime_chat_cmd_delivery {\"phase\":\"raw_received\",\"channel\":\"chat_long_link\",\"receivedAtMs\":1796555343718,\"cmd\":50001}\", source:  (0)"
+            ) == nil,
+            "DoubaoWork raw_received must be ignored"
+        )
+        let doubaoStart = AgentSessionWatcher.parseDoubaoFrontendLogLine(
+            "[14405:4349858:1206/190904.223770:INFO:FRONTEND(0)] [neotix]  \"Event: agent_runtime_chat_cmd_delivery {\"phase\":\"payload_extracted\",\"channel\":\"chat_long_link\",\"receivedAtMs\":1796555344223,\"cmdType\":10029,\"agent_type\":\"main_agent\",\"task_id\":\"task-db-1\",\"agent_id\":\"task-db-1\"}\", source:  (0)"
+        )
+        try expect(
+            doubaoStart?.sessionId == "task-db-1" && doubaoStart?.phase == .start && doubaoStart?.timestamp != nil,
+            "DoubaoWork cmdType=10029 must parse as start with timestamp"
+        )
+        try expect(
+            AgentSessionWatcher.parseDoubaoFrontendLogLine(
+                "[14405:4349858:1206/190905.000000:INFO:FRONTEND(0)] [neotix]  \"Event: agent_runtime_chat_cmd_delivery {\"phase\":\"payload_extracted\",\"cmdType\":50002,\"task_id\":\"task-db-1\"}\", source:  (0)"
+            ) == nil,
+            "DoubaoWork cmdType=50002 must be ignored"
+        )
+        try expect(
+            AgentSessionWatcher.parseDoubaoFrontendLogLine(
+                "[14405:4349858:1206/190910.000000:INFO:FRONTEND(0)] [neotix]  \"Event: agent_sandbox_toolcall_exec {\"agentId\":\"task-db-1\",\"toolName\":\"Bash\",\"status\":\"start\"}\", source:  (0)"
+            )?.phase == .heartbeat,
+            "DoubaoWork INFO agent_sandbox_toolcall_exec start must parse as heartbeat"
+        )
+        try expect(
+            AgentSessionWatcher.parseDoubaoFrontendLogLine(
+                "[14405:4349858:1206/190911.000000:ERROR:FRONTEND(0)] [neotix]  \"Event: agent_sandbox_toolcall_exec {\"agentId\":\"task-db-1\",\"toolName\":\"Bash\",\"status\":\"error\"}\", source:  (0)"
+            ) == nil,
+            "DoubaoWork ERROR agent_sandbox_toolcall_exec must be ignored"
+        )
+        try expect(
+            AgentSessionWatcher.parseDoubaoFrontendLogLine(
+                "[14405:4349858:1206/190912.000000:INFO:FRONTEND(0)] [neotix]  \"Event: cua_agent_tool_call_delivery {\"kind\":\"sandbox_sse_tool_result_uploaded\",\"agentId\":\"task-db-1\"}\", source:  (0)"
+            )?.phase == .heartbeat,
+            "DoubaoWork cua_agent_tool_call_delivery uploaded must parse as heartbeat"
+        )
+        try expect(
+            AgentSessionWatcher.parseDoubaoFrontendLogLine(
+                "[14405:4349858:1206/190912.100000:INFO:FRONTEND(0)] [neotix]  \"Event: cua_agent_tool_call_delivery {\"kind\":\"sandbox_sse_tool_result_upload_failed\",\"agentId\":\"task-db-1\"}\", source:  (0)"
+            ) == nil,
+            "DoubaoWork upload_failed must be ignored"
+        )
+        try expect(
+            AgentSessionWatcher.parseDoubaoFrontendLogLine(
+                "[14405:4349858:1206/191022.833293:INFO:FRONTEND(0)] [neotix]  \"Event: cua_native_tool_call_abort_summary {\"agentId\":\"task-db-1\",\"reason\":\"agent_finished\",\"cancelScope\":\"instance\"}\", source:  (0)"
+            )?.phase == .stop,
+            "DoubaoWork abort_summary agent_finished must parse as stop"
+        )
+        try expect(
+            AgentSessionWatcher.parseDoubaoFrontendLogLine(
+                "[14405:4349858:1206/191022.840000:INFO:FRONTEND(0)] [neotix]  \"Event: cua_native_tool_call_abort_summary {\"agentId\":\"task-db-1\",\"reason\":\"backend_terminal\",\"cancelScope\":\"instance\"}\", source:  (0)"
+            )?.phase == .stop,
+            "DoubaoWork abort_summary backend_terminal must parse as stop"
+        )
+        try expect(
+            AgentSessionWatcher.parseDoubaoFrontendLogLine(
+                "[14405:4349858:1206/191023.305660:INFO:FRONTEND(0)] [neotix]  \"Event: agent_runtime_chat_cmd_delivery {\"phase\":\"payload_extracted\",\"cmdType\":10030,\"task_id\":\"task-db-1\",\"agent_id\":\"task-db-1\"}\", source:  (0)"
+            )?.phase == .stop,
+            "DoubaoWork cmdType=10030 must parse as stop"
+        )
+        try expect(
+            AgentSessionWatcher.parseDoubaoFrontendLogLine(
+                "[14405:4349858:1206/175703.779696:INFO:FRONTEND(0)] [neotix] [office-api-logger] [page_load_metrics][doubaowork-chat] {}, source:  (0)"
+            ) == nil,
+            "DoubaoWork page_load_metrics noise must be ignored"
+        )
+        try expect(
+            AgentSessionWatcher.parseDoubaoFrontendLogLine(
+                "[14405:4349858:1206/175722.882583:INFO:FRONTEND(0)] [neotix]  \"Event: local_file_background_chat_cmd_fws_guard {\"readyState\":1,\"phase\":\"keepalive_probe_triggered\"}\", source:  (0)"
+            ) == nil,
+            "DoubaoWork fws_guard noise must be ignored"
+        )
     }
 
     private static func testCoordinatorArbitration() throws {
@@ -1181,6 +1331,27 @@ enum AgentSelfTest {
             "CJK media source must fall back to ASCII assertionReason: \(cjkMediaDecision.assertionReason)"
         )
 
+        let doubaoState = AgentMonitorState(activeSessions: [
+            AgentSessionInfo(agent: .doubaoWork, sessionId: "log:t1", ownerPID: 0, source: .sessionLog, startedAt: now, lastActivityAt: now, expiresAt: now.addingTimeInterval(60), isWaitingForUser: false, pendingStopAt: nil)
+        ])
+        let doubaoDecision = KeepAwakeCoordinator.evaluate(
+            enabled: true,
+            nowPlayingOnly: true,
+            isNowPlayingAvailable: true,
+            mediaState: MediaState(),
+            agentDetectionEnabled: true,
+            agentPowerPolicy: .displayAndSystem,
+            agentState: doubaoState,
+            powerMode: .displayAndSystem,
+            powerError: nil
+        )
+        try expect(
+            doubaoDecision.menuTitle.contains("豆包工作")
+                && isASCII(doubaoDecision.assertionReason)
+                && doubaoDecision.assertionReason.contains("DoubaoWork"),
+            "DoubaoWork menuTitle/assertionReason mismatch: title=\(doubaoDecision.menuTitle) reason=\(doubaoDecision.assertionReason)"
+        )
+
         try expect(
             PowerController.sanitizeAssertionReason("纯中文") == "ScreenStay: active",
             "pure non-ASCII assertionReason should fall back to ScreenStay: active"
@@ -1217,6 +1388,17 @@ enum AgentSelfTest {
 
         """.utf8).write(to: traeLogFile)
 
+        let claudeDesktopDir = fsHome.appendingPathComponent("Library/Application Support/Claude-3p/local-agent-mode-sessions/acct/org/sess1")
+        try FileManager.default.createDirectory(at: claudeDesktopDir, withIntermediateDirectories: true)
+
+        let doubaoLogDir = fsHome.appendingPathComponent("Library/Application Support/DoubaoWork/sdk_storage/log")
+        try FileManager.default.createDirectory(at: doubaoLogDir, withIntermediateDirectories: true)
+        let doubaoLogFile = doubaoLogDir.appendingPathComponent("saman_frontend_2026.1206.1.log")
+        try Data("""
+        [14405:4349858:1206/175700.000000:INFO:FRONTEND(0)] [neotix]  "Event: agent_runtime_chat_cmd_delivery {"phase":"payload_extracted","cmdType":10029,"task_id":"seed-ignored"}", source:  (0)
+
+        """.utf8).write(to: doubaoLogFile)
+
         let sockPath = tempRoot.appendingPathComponent("fs.sock").path
         let monitor = AgentMonitor(
             socketPath: sockPath,
@@ -1228,7 +1410,9 @@ enum AgentSelfTest {
 
         try expect(monitor.watchedAgents.contains(.deepseekHarness), "FSEvents watcher should detect .dsh/sessions")
         try expect(monitor.watchedAgents.contains(.trae), "FSEvents watcher should detect Trae CN logs")
-        try expect(!monitor.state.isActive, "pre-existing Trae renderer.log lines before EOF seed must not activate keep-awake")
+        try expect(monitor.watchedAgents.contains(.claudeCode), "FSEvents watcher should detect Claude Desktop sessions")
+        try expect(monitor.watchedAgents.contains(.doubaoWork), "FSEvents watcher should detect DoubaoWork logs")
+        try expect(!monitor.state.isActive, "pre-existing Trae/DoubaoWork log lines before EOF seed must not activate keep-awake")
 
         let logFile = dshDir.appendingPathComponent("session.jsonl")
         try Data("{\"type\":\"turn/start\"}\n".utf8).write(to: logFile)
@@ -1307,5 +1491,65 @@ enum AgentSelfTest {
             waitUntil(timeout: 6.0) { !monitor.state.isActive },
             "vnode watcher did not release unclosed write on newly created window2/renderer.log"
         )
+
+        // Claude Desktop Cowork audit.jsonl live trigger & release
+        let claudeAuditFile = claudeDesktopDir.appendingPathComponent("audit.jsonl")
+        try Data("{\"type\":\"command_lifecycle\",\"state\":\"started\"}\n".utf8).write(to: claudeAuditFile)
+        try expect(
+            waitUntil(timeout: 4.0) {
+                monitor.state.isActive && monitor.state.primaryAgentName == "Claude / Claude Code"
+            },
+            "FSEvents watcher did not pick up Claude Desktop audit.jsonl started"
+        )
+        let claudeAuditHandle = try FileHandle(forWritingTo: claudeAuditFile)
+        try claudeAuditHandle.seekToEnd()
+        try claudeAuditHandle.write(contentsOf: Data("{\"type\":\"command_lifecycle\",\"state\":\"completed\"}\n".utf8))
+        try claudeAuditHandle.close()
+        try expect(
+            waitUntil(timeout: 6.0) { !monitor.state.isActive },
+            "FSEvents watcher did not release on Claude Desktop audit.jsonl completed"
+        )
+
+        // DoubaoWork saman_frontend_*.log live trigger, heartbeat, stop & late-event suppression
+        let doubaoHandle = try FileHandle(forWritingTo: doubaoLogFile)
+        defer { try? doubaoHandle.close() }
+        try doubaoHandle.seekToEnd()
+        try doubaoHandle.write(contentsOf: Data("""
+        [14405:4349858:1206/191000.000000:INFO:FRONTEND(0)] [neotix] [office-api-logger] [page_load_metrics][doubaowork-chat] {}, source:  (0)
+        [14405:4349858:1206/191001.000000:INFO:FRONTEND(0)] [neotix]  "Event: local_file_background_chat_cmd_fws_guard {"readyState":1,"phase":"keepalive_probe_triggered"}", source:  (0)
+
+        """.utf8))
+        Thread.sleep(forTimeInterval: 0.4)
+        try expect(!monitor.state.isActive, "DoubaoWork idle noise must not trigger keep-awake")
+
+        try doubaoHandle.write(contentsOf: Data("[14405:4349858:1206/191010.000000:INFO:FRONTEND(0)] [neotix]  \"Event: agent_runtime_chat_cmd_delivery {\"phase\":\"payload_extracted\",\"cmdType\":10029,\"task_id\":\"db-live-1\",\"agent_id\":\"db-live-1\"}\", source:  (0)\n".utf8))
+        try expect(
+            waitUntil(timeout: 4.0) {
+                monitor.state.isActive && monitor.state.primaryAgentName == "豆包工作"
+            },
+            "FSEvents/vnode watcher did not pick up DoubaoWork cmdType=10029"
+        )
+
+        try doubaoHandle.write(contentsOf: Data("[14405:4349858:1206/191015.000000:INFO:FRONTEND(0)] [neotix]  \"Event: agent_sandbox_toolcall_exec {\"agentId\":\"db-live-1\",\"toolName\":\"Bash\",\"status\":\"start\"}\", source:  (0)\n".utf8))
+        Thread.sleep(forTimeInterval: 0.3)
+        try expect(
+            monitor.state.isActive && monitor.state.primaryAgentName == "豆包工作",
+            "DoubaoWork heartbeat must keep task active"
+        )
+
+        try doubaoHandle.write(contentsOf: Data("[14405:4349858:1206/191020.000000:INFO:FRONTEND(0)] [neotix]  \"Event: agent_runtime_chat_cmd_delivery {\"phase\":\"payload_extracted\",\"cmdType\":10030,\"task_id\":\"db-live-1\",\"agent_id\":\"db-live-1\"}\", source:  (0)\n".utf8))
+        try expect(
+            waitUntil(timeout: 6.0) { !monitor.state.isActive },
+            "DoubaoWork cmdType=10030 must release keep-awake"
+        )
+
+        // Late tool upload/error for the same stopped task must NOT resurrect it
+        try doubaoHandle.write(contentsOf: Data("""
+        [14405:4349858:1206/191021.000000:INFO:FRONTEND(0)] [neotix]  "Event: cua_agent_tool_call_delivery {"kind":"sandbox_sse_tool_result_uploaded","agentId":"db-live-1"}", source:  (0)
+        [14405:4349858:1206/191021.100000:ERROR:FRONTEND(0)] [neotix]  "Event: agent_sandbox_toolcall_exec {"agentId":"db-live-1","toolName":"Bash","status":"error"}", source:  (0)
+
+        """.utf8))
+        Thread.sleep(forTimeInterval: 0.4)
+        try expect(!monitor.state.isActive, "late DoubaoWork tool upload/error after stop must not resurrect task")
     }
 }

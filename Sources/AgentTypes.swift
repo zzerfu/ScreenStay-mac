@@ -17,21 +17,19 @@ enum AppVersion {
 enum AgentKind: String, CaseIterable, Codable, Hashable {
     case claudeCode = "claude-code"
     case codex = "codex"
-    case gemini = "gemini"
     case antigravity = "antigravity"
     case cursor = "cursor"
     case deepseekHarness = "deepseek-harness"
     case workbuddy = "workbuddy"
     case trae = "trae"
+    case doubaoWork = "doubao-work"
 
     var displayName: String {
         switch self {
         case .claudeCode:
-            return "Claude Code"
+            return "Claude / Claude Code"
         case .codex:
             return "Codex / ChatGPT"
-        case .gemini:
-            return "Gemini CLI"
         case .antigravity:
             return "Antigravity"
         case .cursor:
@@ -42,6 +40,26 @@ enum AgentKind: String, CaseIterable, Codable, Hashable {
             return "WorkBuddy"
         case .trae:
             return "Trae / Trae CN"
+        case .doubaoWork:
+            return "豆包工作"
+        }
+    }
+
+    var asciiDisplayName: String {
+        switch self {
+        case .doubaoWork:
+            return "DoubaoWork"
+        default:
+            return displayName
+        }
+    }
+
+    var supportsHooks: Bool {
+        switch self {
+        case .doubaoWork:
+            return false
+        default:
+            return true
         }
     }
 
@@ -57,12 +75,10 @@ enum AgentKind: String, CaseIterable, Codable, Hashable {
             .replacingOccurrences(of: " ", with: "-")
 
         switch normalized {
-        case "claude-code", "claudecode", "claude":
+        case "claude-code", "claudecode", "claude", "claude-desktop", "claudedesktop", "claude-app":
             return .claudeCode
         case "codex", "chatgpt", "openai-codex", "codex-cli":
             return .codex
-        case "gemini", "gemini-cli", "geminicli":
-            return .gemini
         case "antigravity", "agy":
             return .antigravity
         case "cursor":
@@ -73,6 +89,8 @@ enum AgentKind: String, CaseIterable, Codable, Hashable {
             return .workbuddy
         case "trae", "trae-ide", "trae-cn", "traecn", "trae-cn-ide":
             return .trae
+        case "doubao-work", "doubaowork", "doubao", "豆包工作", "豆包":
+            return .doubaoWork
         default:
             return nil
         }
@@ -148,7 +166,7 @@ struct AgentMonitorState: Equatable {
 
     var asciiSummaryText: String? {
         guard !activeSessions.isEmpty else { return nil }
-        let names = orderedUniqueAgentNames
+        let names = orderedUniqueAgentASCIINames
         guard let first = names.first else { return nil }
         if activeCount == 1 {
             return first
@@ -160,6 +178,14 @@ struct AgentMonitorState: Equatable {
     }
 
     private var orderedUniqueAgentNames: [String] {
+        orderedUniqueNames(using: \.displayName)
+    }
+
+    private var orderedUniqueAgentASCIINames: [String] {
+        orderedUniqueNames(using: \.asciiDisplayName)
+    }
+
+    private func orderedUniqueNames(using nameKeyPath: KeyPath<AgentKind, String>) -> [String] {
         let sorted = activeSessions.sorted { lhs, rhs in
             if lhs.lastActivityAt != rhs.lastActivityAt {
                 return lhs.lastActivityAt > rhs.lastActivityAt
@@ -169,7 +195,7 @@ struct AgentMonitorState: Equatable {
         var seen = Set<AgentKind>()
         var result: [String] = []
         for session in sorted where seen.insert(session.agent).inserted {
-            result.append(session.agent.displayName)
+            result.append(session.agent[keyPath: nameKeyPath])
         }
         return result
     }

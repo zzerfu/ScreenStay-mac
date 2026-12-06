@@ -11,9 +11,9 @@
     <img src="https://img.shields.io/badge/Network-Offline-475569?style=flat" alt="Offline" />
   </p>
   <p>
-    <a href="https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.2/ScreenStay-1.3.2.dmg"><strong>下载 DMG（1.3.2）</strong></a>
+    <a href="https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.3/ScreenStay-1.3.3.dmg"><strong>下载 DMG（1.3.3）</strong></a>
     &nbsp;·&nbsp;
-    <a href="https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.2/ScreenStay-1.3.2.zip">下载 ZIP</a>
+    <a href="https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.3/ScreenStay-1.3.3.zip">下载 ZIP</a>
     &nbsp;·&nbsp;
     <a href="https://tools.zzerfu.cn/ScreenStay/">产品官网</a>
     &nbsp;·&nbsp;
@@ -52,7 +52,7 @@ ScreenStay 默认运行在**严格模式**：媒体方面只识别 macOS 右上�
 
 ### AI Agent 任务防熄屏
 
-- **覆盖 8 大主流 Agent**：原生支持 **Claude Code、Codex / ChatGPT、Gemini CLI、Antigravity、Cursor、DeepSeek Harness、WorkBuddy、Trae / Trae CN**。
+- **覆盖 8 大主流 Agent**：原生支持 **Claude / Claude Code、Codex / ChatGPT、Antigravity、Cursor、DeepSeek Harness、WorkBuddy、Trae / Trae CN、豆包工作**。
 - **两种电源策略可选**：默认在任务运行期间保持屏幕常亮，也可切换为「仅防系统休眠（允许屏幕熄灭）」，任务结束后自动交还系统。
 - **防卡死三重兜底**：支持正常结束防抖释放、父进程 PID 存活探查自动回收，以及等待确认宽限与硬 TTL 超时释放。
 
@@ -60,19 +60,19 @@ ScreenStay 默认运行在**严格模式**：媒体方面只识别 macOS 右上�
 
 - **极简交互**：左键单击菜单栏图标即时开启 / 关闭，右键打开完整设置菜单，内置「影响熄屏的应用」排查列表。
 - **系统原生实现**：按需创建 `PreventUserIdleDisplaySleep` 与 `PreventUserIdleSystemSleep` 电源断言，通过 `SMAppService` 注册开机自启。
-- **通用二进制**：当前版本 `1.3.2`（Build 9），支持 macOS 13 及以上，原生适配 Apple Silicon 与 Intel。
+- **通用二进制**：当前版本 `1.3.3`（Build 10），支持 macOS 13 及以上，原生适配 Apple Silicon 与 Intel。
 
 ## 安装
 
 ### 方式一：下载 DMG 安装包（推荐）
 
-1. 前往 [GitHub Releases](https://github.com/zzerfu/ScreenStay-mac/releases/latest) 下载 `ScreenStay-1.3.2.dmg`（亦可直接获取仓库内 [dist/ScreenStay-1.3.2.dmg](dist/ScreenStay-1.3.2.dmg)）。
+1. 前往 [GitHub Releases](https://github.com/zzerfu/ScreenStay-mac/releases/latest) 下载 `ScreenStay-1.3.3.dmg`（亦可直接获取仓库内 [dist/ScreenStay-1.3.3.dmg](dist/ScreenStay-1.3.3.dmg)）。
 2. 双击 DMG，将 **ScreenStay** 拖入「应用程序」文件夹。
 3. 打开应用，菜单栏右上角会出现显示器图标。
 
 ### 方式二：使用 ZIP 或安装脚本
 
-- 下载 [ScreenStay-1.3.2.zip](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.2/ScreenStay-1.3.2.zip)（仓库路径：[dist/ScreenStay-1.3.2.zip](dist/ScreenStay-1.3.2.zip)），解压后移至 `/Applications`。
+- 下载 [ScreenStay-1.3.3.zip](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.3/ScreenStay-1.3.3.zip)（仓库路径：[dist/ScreenStay-1.3.3.zip](dist/ScreenStay-1.3.3.zip)），解压后移至 `/Applications`。
 - 或克隆仓库后双击 `install.command`，脚本会自动安装到 `/Applications` 并启动。
 
 > [!TIP]
@@ -109,7 +109,7 @@ ScreenStay 默认运行在**严格模式**：媒体方面只识别 macOS 右上�
 ### 菜单结构示例
 
 ```text
-正在执行 · Claude Code
+正在执行 · Claude / Claude Code
 屏幕保持常亮
 其他影响熄屏的应用（1）
   WorkBuddy
@@ -136,21 +136,21 @@ ScreenStay 以**零侵入、零敏感权限**方式支持以下 8 个主流 AI A
 
 | Agent | 主力接入方式（Hook） | 补充会话目录监听 |
 | --- | --- | --- |
-| Claude Code | `~/.claude/settings.json` | `~/.claude/projects/` |
+| Claude / Claude Code | `~/.claude/settings.json` | `~/.claude/projects/`、`~/Library/Application Support/Claude*/local-agent-mode-sessions/`（兼容 Claude 桌面端） |
 | Codex / ChatGPT | `~/.codex/hooks.json` | `~/.codex/sessions/` |
-| Gemini CLI | `~/.gemini/settings.json` | `~/.gemini/tmp/` |
 | Antigravity | `~/.gemini/config/hooks.json` | `~/.gemini/antigravity*/brain/` |
 | Cursor | `~/.cursor/hooks.json` | — |
 | DeepSeek Harness | `~/.dsh/screenstay-hooks.json`（可选挂载 Cordis） | `~/.dsh/sessions/`（默认零配置） |
 | WorkBuddy | `~/.workbuddy/settings.json` | — |
 | Trae / Trae CN | `~/.trae/hooks.json`、`~/.trae-cn/hooks.json`（需在 Trae 设置开启全局 Hooks） | `~/Library/Application Support/Trae*/logs/`（默认零配置） |
+| 豆包工作（DoubaoWork） | —（纯零配置） | `~/Library/Application Support/DoubaoWork/sdk_storage/log/saman_frontend_*.log`（默认零配置） |
 
 ### 机制与可靠性保护
 
 - **非阻塞 Hook 上报**：`ScreenStay --hook <agent> <event>` 在启动 `NSApplication` 之前以纯 POSIX 执行，通过非阻塞 Unix Domain Datagram 发送轻量事件包后立即返回；即使 ScreenStay 未运行也直接放行，绝不阻塞或卡死 Agent。
 - **严格不干预权限**：不挂载 `PreToolUse`，永不输出任何放行工具权限的字段。
 - **三重防卡死释放保护**：
-  1. 正常完成（`Stop` / `AfterAgent` / `SessionEnd`）经防抖后立即释放；
+  1. 正常完成（`Stop` / `SessionEnd`）经防抖后立即释放；
   2. 通过父链解析绑定 Agent PID，进程被 `Ctrl+C` 或强杀时由定时探活自动回收；
   3. 进入等待人工确认（`Notification` / `PermissionRequest`）后缩短为 `2 分钟` 宽限，运行期设 `20 分钟` 硬 TTL 兜底（子进程或会话日志有新活动时自动续期）。
 - **无损配置写入**：通过「AI Agent 接入管理」首次写入配置前自动生成 `.screenstay.bak` 备份，仅增删 ScreenStay 自身条目；若 `hooks` 字段或目标事件非兼容数组结构，则直接跳过并提示，不破坏原有 Hook 与配置。

@@ -8,6 +8,12 @@ struct TraeLogEvent: Equatable {
     let timestamp: Date?
 }
 
+struct DoubaoLogEvent: Equatable {
+    let sessionId: String
+    let phase: AgentEventPhase
+    let timestamp: Date?
+}
+
 /// Secondary, zero-configuration signal channel that watches local agent
 /// session directories via FSEvents and inspects only structural tail state.
 ///
@@ -30,6 +36,11 @@ final class AgentSessionWatcher {
     private var seededTraeRoots: Set<String> = []
     private var traeVnodeWatchers: [String: DispatchSourceFileSystemObject] = [:]
     private static let maxTraeVnodeWatchers = 16
+    private var doubaoLogOffsets: [String: UInt64] = [:]
+    private var seededDoubaoRoots: Set<String> = []
+    private var doubaoVnodeWatchers: [String: DispatchSourceFileSystemObject] = [:]
+    private var terminatedDoubaoTasks: [String: Date] = [:]
+    private static let maxDoubaoVnodeWatchers = 4
     private var running = false
 
     var onEvent: ((AgentHookPacket) -> Void)?
@@ -77,9 +88,13 @@ final class AgentSessionWatcher {
             rescanTimer = nil
             tearDownStreamLocked()
             tearDownTraeVnodeWatchersLocked()
+            tearDownDoubaoVnodeWatchersLocked()
             watchedRootsSnapshot = []
             traeLogOffsets.removeAll()
             seededTraeRoots.removeAll()
+            doubaoLogOffsets.removeAll()
+            seededDoubaoRoots.removeAll()
+            terminatedDoubaoTasks.removeAll()
             watchedAgentsLock.lock()
             watchedAgentsStorage = []
             watchedAgentsLock.unlock()
@@ -108,7 +123,7 @@ final class AgentSessionWatcher {
             if let phase = classifyRecord(agent: agent, record: json) {
                 return phase
             }
-            if parsedCount >= 3 {
+            if parsedCount >= 12 {
                 break
             }
         }
@@ -132,6 +147,22 @@ final class AgentSessionWatcher {
                 rootPath: homeDirectory.appendingPathComponent(".claude/projects").path
             ),
             WatchTarget(
+                agent: .claudeCode,
+                rootPath: homeDirectory.appendingPathComponent("Library/Application Support/Claude/local-agent-mode-sessions").path
+            ),
+            WatchTarget(
+                agent: .claudeCode,
+                rootPath: homeDirectory.appendingPathComponent("Library/Application Support/Claude-3p/local-agent-mode-sessions").path
+            ),
+            WatchTarget(
+                agent: .claudeCode,
+                rootPath: homeDirectory.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions").path
+            ),
+            WatchTarget(
+                agent: .claudeCode,
+                rootPath: homeDirectory.appendingPathComponent("Library/Application Support/Claude-3p/claude-code-sessions").path
+            ),
+            WatchTarget(
                 agent: .antigravity,
                 rootPath: homeDirectory.appendingPathComponent(".gemini/antigravity/brain").path
             ),
@@ -142,10 +173,6 @@ final class AgentSessionWatcher {
             WatchTarget(
                 agent: .antigravity,
                 rootPath: homeDirectory.appendingPathComponent(".gemini/antigravity-ide/brain").path
-            ),
-            WatchTarget(
-                agent: .gemini,
-                rootPath: homeDirectory.appendingPathComponent(".gemini/tmp").path
             ),
             WatchTarget(
                 agent: .trae,
@@ -166,6 +193,10 @@ final class AgentSessionWatcher {
             WatchTarget(
                 agent: .trae,
                 rootPath: homeDirectory.appendingPathComponent("Library/Application Support/TRAE/logs").path
+            ),
+            WatchTarget(
+                agent: .doubaoWork,
+                rootPath: homeDirectory.appendingPathComponent("Library/Application Support/DoubaoWork/sdk_storage/log").path
             )
         ]
     }
@@ -175,6 +206,7 @@ final class AgentSessionWatcher {
         var existingRoots: [String] = []
         var activeAgents = Set<AgentKind>()
         var newlySeededTraeRoots: [String] = []
+        var newlySeededDoubaoRoots: [String] = []
 
         for target in candidateTargets {
             var isDir: ObjCBool = false
@@ -195,6 +227,15 @@ final class AgentSessionWatcher {
                         syncTraeVnodeWatchersLocked(forRoot: resolved, processNewFiles: false)
                     } else {
                         syncTraeVnodeWatchersLocked(forRoot: resolved, processNewFiles: true)
+                    }
+                } else if target.agent == .doubaoWork {
+                    if !seededDoubaoRoots.contains(resolved) {
+                        seedDoubaoLogFilesLocked(at: resolved)
+                        seededDoubaoRoots.insert(resolved)
+                        newlySeededDoubaoRoots.append(resolved)
+                        syncDoubaoVnodeWatchersLocked(forRoot: resolved, processNewFiles: false)
+                    } else {
+                        syncDoubaoVnodeWatchersLocked(forRoot: resolved, processNewFiles: true)
                     }
                 }
             }
@@ -253,6 +294,9 @@ final class AgentSessionWatcher {
             if isRealUserHome, !newlySeededTraeRoots.isEmpty, shouldSkipAgent?(.trae) != true {
                 catchUpRecentTraeSessionsLocked(forRoots: newlySeededTraeRoots)
             }
+            if isRealUserHome, !newlySeededDoubaoRoots.isEmpty, shouldSkipAgent?(.doubaoWork) != true {
+                catchUpRecentDoubaoSessionsLocked(forRoots: newlySeededDoubaoRoots)
+            }
         } else {
             FSEventStreamInvalidate(created)
             FSEventStreamRelease(created)
@@ -301,7 +345,26 @@ final class AgentSessionWatcher {
             return
         }
 
-        // Pulse-only artifacts (compressed, SQLite WAL, or Gemini JSON chat snapshots)
+        if target.agent == .doubaoWork {
+            let resolvedRoot = URL(fileURLWithPath: target.rootPath)
+                .resolvingSymlinksInPath()
+                .standardizedFileURL
+                .path
+            if url.deletingLastPathComponent().path == resolvedRoot,
+               filename.hasPrefix("saman_frontend_"),
+               ext == "log" {
+                attachDoubaoVnodeWatcherLocked(path: standardizedPath, rootPath: resolvedRoot)
+                handleDoubaoFrontendLogEvent(url: url, standardizedPath: standardizedPath, rootPath: resolvedRoot)
+            }
+            return
+        }
+
+        if target.agent == .claudeCode,
+           standardizedPath.contains("/skills-plugin/") || standardizedPath.contains("/plugin-cache/") {
+            return
+        }
+
+        // Pulse-only artifacts (compressed or SQLite WAL)
         if isPulseArtifact(agent: target.agent, path: standardizedPath, filename: filename, ext: ext) {
             let sessionId = "pulse:\(stableSessionId(agent: target.agent, path: standardizedPath, root: target.rootPath))"
             emit(agent: target.agent, phase: .heartbeat, sessionId: sessionId)
@@ -321,8 +384,15 @@ final class AgentSessionWatcher {
             return
         }
 
+        let ownerPID: Int32
+        if target.agent == .claudeCode, target.rootPath.contains("Library/Application Support/Claude") {
+            ownerPID = runningClaudeDesktopPID()
+        } else {
+            ownerPID = 0
+        }
+
         let sessionId = stableSessionId(agent: target.agent, path: standardizedPath, root: target.rootPath)
-        emit(agent: target.agent, phase: phase, sessionId: sessionId)
+        emit(agent: target.agent, phase: phase, sessionId: sessionId, ownerPID: ownerPID)
     }
 
     private func matchTarget(for path: String) -> WatchTarget? {
@@ -349,8 +419,6 @@ final class AgentSessionWatcher {
             return ext == "zstd"
                 || filename.hasSuffix(".sqlite-wal")
                 || filename.hasSuffix(".db-wal")
-        case .gemini:
-            return ext == "json" && path.contains("/chats/")
         default:
             return false
         }
@@ -367,6 +435,12 @@ final class AgentSessionWatcher {
         }
         if agent == .antigravity, let firstComponent = relative.split(separator: "/").first {
             return "log:\(firstComponent)"
+        }
+        if agent == .claudeCode, resolvedRoot.hasSuffix("/local-agent-mode-sessions") {
+            let parts = relative.split(separator: "/")
+            if parts.count >= 3 {
+                return "log:claude-desktop:\(parts[0])/\(parts[1])/\(parts[2])"
+            }
         }
         return "log:\(relative)"
     }
@@ -420,7 +494,7 @@ final class AgentSessionWatcher {
             return classifyDeepSeekRecord(record)
         case .antigravity:
             return classifyAntigravityRecord(record)
-        case .gemini, .cursor, .workbuddy, .trae:
+        case .cursor, .workbuddy, .trae, .doubaoWork:
             return nil
         }
     }
@@ -428,8 +502,56 @@ final class AgentSessionWatcher {
     private static func classifyClaudeRecord(_ record: [String: Any]) -> AgentEventPhase? {
         let message = record["message"] as? [String: Any]
         let type = (record["type"] as? String)?.lowercased()
+        let subtype = (record["subtype"] as? String)?.lowercased()
         let role = ((record["role"] as? String) ?? (message?["role"] as? String))?.lowercased()
         let stopReason = ((record["stop_reason"] as? String) ?? (message?["stop_reason"] as? String))?.lowercased()
+
+        if type == "command_lifecycle" {
+            let state = (record["state"] as? String)?.lowercased()
+            switch state {
+            case "queued", "started", "running":
+                return .heartbeat
+            case "completed", "failed", "cancelled", "canceled", "aborted", "stopped", "error":
+                return .stop
+            default:
+                return nil
+            }
+        }
+
+        if type == "result" {
+            let terminalReason = (record["terminal_reason"] as? String)?.lowercased()
+            if subtype == "success"
+                || stopReason == "end_turn"
+                || stopReason == "stop_sequence"
+                || terminalReason == "completed"
+                || terminalReason == "aborted"
+                || terminalReason == "cancelled"
+                || terminalReason == "canceled"
+                || terminalReason == "error"
+                || terminalReason == "max_tokens"
+                || boolValue(record["is_error"]) == true {
+                return .stop
+            }
+            return nil
+        }
+
+        if type == "system" {
+            if subtype == "init" {
+                return .heartbeat
+            }
+            if subtype == "status" {
+                let status = (record["status"] as? String)?.lowercased()
+                switch status {
+                case "requesting", "thinking", "running", "streaming":
+                    return .heartbeat
+                case "idle", "completed", "stopped", "error":
+                    return .stop
+                default:
+                    return nil
+                }
+            }
+            return nil
+        }
 
         if type == "user" || role == "user" {
             return .heartbeat
@@ -439,8 +561,15 @@ final class AgentSessionWatcher {
         }
 
         let content = (record["content"] as? [[String: Any]]) ?? (message?["content"] as? [[String: Any]])
-        if let content, content.contains(where: { ($0["type"] as? String)?.lowercased() == "tool_use" }) {
-            return .heartbeat
+        if let content {
+            if content.contains(where: { ($0["type"] as? String)?.lowercased() == "tool_use" }) {
+                return .heartbeat
+            }
+            if (type == "assistant" || role == "assistant"),
+               stopReason == nil,
+               content.contains(where: { ($0["type"] as? String)?.lowercased() == "thinking" }) {
+                return .heartbeat
+            }
         }
 
         if (type == "assistant" || role == "assistant"),
@@ -804,29 +933,33 @@ final class AgentSessionWatcher {
         }
     }
 
-    private func handleTraeRendererLogEvent(url: URL, standardizedPath: String, rootPath: String) {
+    private func readIncrementalLogText(
+        url: URL,
+        standardizedPath: String,
+        offsets: inout [String: UInt64]
+    ) -> String? {
         guard let handle = try? FileHandle(forReadingFrom: url) else {
-            return
+            return nil
         }
         defer { try? handle.close() }
 
         guard let endOffset = try? handle.seekToEnd() else {
-            return
+            return nil
         }
 
-        let previousOffset = traeLogOffsets[standardizedPath]
+        let previousOffset = offsets[standardizedPath]
         var startOffset: UInt64
         if let previousOffset {
             // Reset to 0 if the log was truncated/rotated; otherwise read only newly appended bytes.
             startOffset = endOffset < previousOffset ? 0 : previousOffset
         } else {
-            // A brand new renderer.log created after FSEvents started contains live activity from offset 0.
+            // A brand new log created after FSEvents started contains live activity from offset 0.
             startOffset = 0
         }
 
         if endOffset <= startOffset {
-            traeLogOffsets[standardizedPath] = endOffset
-            return
+            offsets[standardizedPath] = endOffset
+            return nil
         }
 
         let maxIncrementalBytes: UInt64 = 512 * 1024
@@ -836,27 +969,35 @@ final class AgentSessionWatcher {
 
         try? handle.seek(toOffset: startOffset)
         guard let chunkData = try? handle.read(upToCount: Int(endOffset - startOffset)), !chunkData.isEmpty else {
-            traeLogOffsets[standardizedPath] = endOffset
-            return
+            offsets[standardizedPath] = endOffset
+            return nil
         }
 
         let completeData: Data
         if chunkData.last == 0x0A {
             completeData = chunkData
-            traeLogOffsets[standardizedPath] = endOffset
+            offsets[standardizedPath] = endOffset
         } else if let lastNewline = chunkData.lastIndex(of: 0x0A) {
             completeData = Data(chunkData[...lastNewline])
-            traeLogOffsets[standardizedPath] = startOffset + UInt64(lastNewline + 1)
+            offsets[standardizedPath] = startOffset + UInt64(lastNewline + 1)
         } else if chunkData.count >= 64 * 1024 {
             completeData = chunkData
-            traeLogOffsets[standardizedPath] = endOffset
+            offsets[standardizedPath] = endOffset
         } else {
             // Wait for the trailing newline before advancing the offset on a partial write.
-            traeLogOffsets[standardizedPath] = startOffset
-            return
+            offsets[standardizedPath] = startOffset
+            return nil
         }
 
-        guard let text = String(data: completeData, encoding: .utf8) ?? Self.decodeUTF8FromPartialTail(completeData) else {
+        return String(data: completeData, encoding: .utf8) ?? Self.decodeUTF8FromPartialTail(completeData)
+    }
+
+    private func handleTraeRendererLogEvent(url: URL, standardizedPath: String, rootPath: String) {
+        guard let text = readIncrementalLogText(
+            url: url,
+            standardizedPath: standardizedPath,
+            offsets: &traeLogOffsets
+        ) else {
             return
         }
 
@@ -872,6 +1013,26 @@ final class AgentSessionWatcher {
             lastEmittedBySession[event.sessionId] = event.phase
             emit(agent: .trae, phase: event.phase, sessionId: "log:\(event.sessionId)", ownerPID: ownerPID)
         }
+    }
+
+    private func runningClaudeDesktopPID() -> Int32 {
+        guard isRealUserHome else { return 0 }
+        let runningApps = NSWorkspace.shared.runningApplications
+        if let app = runningApps.first(where: {
+            $0.bundleIdentifier?.lowercased() == "com.anthropic.claudefordesktop"
+                && !$0.isTerminated
+                && $0.processIdentifier > 1
+        }) {
+            return app.processIdentifier
+        }
+        if let app = runningApps.first(where: {
+            ($0.localizedName ?? "").lowercased() == "claude"
+                && !$0.isTerminated
+                && $0.processIdentifier > 1
+        }) {
+            return app.processIdentifier
+        }
+        return 0
     }
 
     private func runningTraePID(forRoot rootPath: String) -> Int32 {
@@ -990,6 +1151,464 @@ final class AgentSessionWatcher {
             // Ignore Unknown (0), Reverting (9), and transient Pending (1) that fires at stream startup.
             return nil
         }
+    }
+
+    // MARK: - DoubaoWork (豆包工作) saman_frontend log monitoring
+
+    private func enumerateDoubaoFrontendLogPaths(underRoot rootPath: String) -> [String] {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(atPath: rootPath) else {
+            return []
+        }
+
+        var discovered: [String] = []
+        var seen = Set<String>()
+        for entry in entries where entry.hasPrefix("saman_frontend_") && entry.hasSuffix(".log") {
+            let candidatePath = (rootPath as NSString).appendingPathComponent(entry)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: candidatePath, isDirectory: &isDir), !isDir.boolValue else {
+                continue
+            }
+            let standardized = URL(fileURLWithPath: candidatePath)
+                .resolvingSymlinksInPath()
+                .standardizedFileURL
+                .path
+            if seen.insert(standardized).inserted {
+                discovered.append(standardized)
+            }
+        }
+        return discovered
+    }
+
+    private func seedDoubaoLogFilesLocked(at resolvedRoot: String) {
+        for logPath in enumerateDoubaoFrontendLogPaths(underRoot: resolvedRoot) where doubaoLogOffsets[logPath] == nil {
+            doubaoLogOffsets[logPath] = fileSize(atPath: logPath) ?? 0
+        }
+    }
+
+    private func tearDownDoubaoVnodeWatchersLocked() {
+        for source in doubaoVnodeWatchers.values {
+            source.cancel()
+        }
+        doubaoVnodeWatchers.removeAll()
+    }
+
+    private func attachDoubaoVnodeWatcherLocked(path standardizedPath: String, rootPath: String) {
+        guard running, doubaoVnodeWatchers[standardizedPath] == nil else { return }
+
+        if doubaoVnodeWatchers.count >= Self.maxDoubaoVnodeWatchers {
+            let oldestPath = doubaoVnodeWatchers.keys.min { lhs, rhs in
+                let lhsDate = fileModificationDate(atPath: lhs) ?? .distantPast
+                let rhsDate = fileModificationDate(atPath: rhs) ?? .distantPast
+                return lhsDate < rhsDate
+            }
+            if let oldestPath {
+                doubaoVnodeWatchers.removeValue(forKey: oldestPath)?.cancel()
+            }
+        }
+
+        let fd = Darwin.open(standardizedPath, O_EVTONLY)
+        guard fd >= 0 else { return }
+
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .extend, .delete, .rename, .revoke],
+            queue: queue
+        )
+        source.setEventHandler { [weak self] in
+            guard let self, self.running, let activeSource = self.doubaoVnodeWatchers[standardizedPath] else {
+                return
+            }
+            let flags = activeSource.data
+            if flags.contains(.delete) || flags.contains(.rename) || flags.contains(.revoke) {
+                self.doubaoVnodeWatchers.removeValue(forKey: standardizedPath)?.cancel()
+                if FileManager.default.fileExists(atPath: standardizedPath) {
+                    self.attachDoubaoVnodeWatcherLocked(path: standardizedPath, rootPath: rootPath)
+                    if self.shouldSkipAgent?(.doubaoWork) != true {
+                        self.handleDoubaoFrontendLogEvent(
+                            url: URL(fileURLWithPath: standardizedPath),
+                            standardizedPath: standardizedPath,
+                            rootPath: rootPath
+                        )
+                    }
+                } else {
+                    self.doubaoLogOffsets.removeValue(forKey: standardizedPath)
+                }
+            } else {
+                guard self.shouldSkipAgent?(.doubaoWork) != true else { return }
+                self.handleDoubaoFrontendLogEvent(
+                    url: URL(fileURLWithPath: standardizedPath),
+                    standardizedPath: standardizedPath,
+                    rootPath: rootPath
+                )
+            }
+        }
+        source.setCancelHandler {
+            Darwin.close(fd)
+        }
+        doubaoVnodeWatchers[standardizedPath] = source
+        source.resume()
+    }
+
+    private func syncDoubaoVnodeWatchersLocked(forRoot resolvedRoot: String, processNewFiles: Bool) {
+        let logPaths = enumerateDoubaoFrontendLogPaths(underRoot: resolvedRoot)
+        guard !logPaths.isEmpty else { return }
+
+        let newestPaths = logPaths.sorted { lhs, rhs in
+            let lhsDate = fileModificationDate(atPath: lhs) ?? .distantPast
+            let rhsDate = fileModificationDate(atPath: rhs) ?? .distantPast
+            if lhsDate != rhsDate {
+                return lhsDate > rhsDate
+            }
+            return lhs < rhs
+        }.prefix(Self.maxDoubaoVnodeWatchers)
+
+        for logPath in newestPaths {
+            attachDoubaoVnodeWatcherLocked(path: logPath, rootPath: resolvedRoot)
+            if processNewFiles,
+               doubaoLogOffsets[logPath] == nil,
+               shouldSkipAgent?(.doubaoWork) != true {
+                handleDoubaoFrontendLogEvent(
+                    url: URL(fileURLWithPath: logPath),
+                    standardizedPath: logPath,
+                    rootPath: resolvedRoot
+                )
+            }
+        }
+    }
+
+    private func catchUpRecentDoubaoSessionsLocked(forRoots roots: [String]) {
+        let now = Date()
+        let lookbackWindow: TimeInterval = 1200
+        let maxCatchUpTailBytes = 256 * 1024
+
+        let ownerPID = runningDoubaoWorkPID()
+        guard ownerPID > 1 else { return }
+
+        let fm = FileManager.default
+        for root in roots {
+            var recentFiles: [(path: String, mtime: Date)] = []
+            for logPath in enumerateDoubaoFrontendLogPaths(underRoot: root) {
+                guard let attrs = try? fm.attributesOfItem(atPath: logPath),
+                      let mtime = attrs[.modificationDate] as? Date,
+                      now.timeIntervalSince(mtime) <= lookbackWindow else {
+                    continue
+                }
+                recentFiles.append((path: logPath, mtime: mtime))
+            }
+
+            recentFiles.sort {
+                if $0.mtime != $1.mtime {
+                    return $0.mtime < $1.mtime
+                }
+                return $0.path < $1.path
+            }
+
+            var latestBySession: [String: DoubaoLogEvent] = [:]
+            var stoppedSessions = Set<String>()
+            for file in recentFiles {
+                let url = URL(fileURLWithPath: file.path)
+                guard let tailData = readTail(of: url, maxBytes: maxCatchUpTailBytes), !tailData.isEmpty else {
+                    continue
+                }
+                guard let decoded = String(data: tailData, encoding: .utf8) ?? Self.decodeUTF8FromPartialTail(tailData) else {
+                    continue
+                }
+                let text: String
+                if (fileSize(atPath: file.path) ?? 0) > UInt64(maxCatchUpTailBytes),
+                   let firstNewline = decoded.firstIndex(of: "\n") {
+                    text = String(decoded[decoded.index(after: firstNewline)...])
+                } else {
+                    text = decoded
+                }
+
+                for event in Self.parseDoubaoFrontendLogChunk(text) {
+                    switch event.phase {
+                    case .start:
+                        stoppedSessions.remove(event.sessionId)
+                        latestBySession[event.sessionId] = event
+                    case .stop:
+                        stoppedSessions.insert(event.sessionId)
+                        latestBySession[event.sessionId] = event
+                    case .heartbeat, .waiting, .sessionEnd:
+                        if !stoppedSessions.contains(event.sessionId) {
+                            latestBySession[event.sessionId] = event
+                        }
+                    }
+                }
+            }
+
+            for (sessionId, event) in latestBySession {
+                guard event.phase == .start || event.phase == .heartbeat else { continue }
+                if let ts = event.timestamp, now.timeIntervalSince(ts) > lookbackWindow {
+                    continue
+                }
+                emit(agent: .doubaoWork, phase: event.phase, sessionId: "log:\(sessionId)", ownerPID: ownerPID)
+            }
+        }
+    }
+
+    private func handleDoubaoFrontendLogEvent(url: URL, standardizedPath: String, rootPath: String) {
+        guard let text = readIncrementalLogText(
+            url: url,
+            standardizedPath: standardizedPath,
+            offsets: &doubaoLogOffsets
+        ) else {
+            return
+        }
+
+        let events = Self.parseDoubaoFrontendLogChunk(text)
+        guard !events.isEmpty else { return }
+
+        let now = Date()
+        pruneTerminatedDoubaoTasksLocked(now: now)
+
+        let ownerPID = runningDoubaoWorkPID()
+        var lastEmittedBySession: [String: AgentEventPhase] = [:]
+        for event in events {
+            let effectivePhase: AgentEventPhase
+            switch event.phase {
+            case .start:
+                terminatedDoubaoTasks.removeValue(forKey: event.sessionId)
+                effectivePhase = .start
+            case .stop:
+                terminatedDoubaoTasks[event.sessionId] = now
+                effectivePhase = .stop
+            case .heartbeat:
+                // Late in-flight tool uploads/errors can flush right after 10030/agent_finished;
+                // ignore them so a finished task is never resurrected.
+                guard terminatedDoubaoTasks[event.sessionId] == nil else {
+                    continue
+                }
+                effectivePhase = .heartbeat
+            case .waiting, .sessionEnd:
+                effectivePhase = event.phase
+            }
+
+            if lastEmittedBySession[event.sessionId] == effectivePhase {
+                continue
+            }
+            lastEmittedBySession[event.sessionId] = effectivePhase
+            emit(agent: .doubaoWork, phase: effectivePhase, sessionId: "log:\(event.sessionId)", ownerPID: ownerPID)
+        }
+    }
+
+    private func pruneTerminatedDoubaoTasksLocked(now: Date) {
+        if !terminatedDoubaoTasks.isEmpty {
+            terminatedDoubaoTasks = terminatedDoubaoTasks.filter { _, stoppedAt in
+                now.timeIntervalSince(stoppedAt) < 3600
+            }
+        }
+        if terminatedDoubaoTasks.count > 200 {
+            let sorted = terminatedDoubaoTasks.sorted { $0.value > $1.value }.prefix(100)
+            terminatedDoubaoTasks = Dictionary(uniqueKeysWithValues: sorted.map { ($0.key, $0.value) })
+        }
+    }
+
+    private func runningDoubaoWorkPID() -> Int32 {
+        guard isRealUserHome else { return 0 }
+        let runningApps = NSWorkspace.shared.runningApplications
+        if let app = runningApps.first(where: {
+            $0.bundleIdentifier?.lowercased() == "com.work.pc.doubao"
+                && !$0.isTerminated
+                && $0.processIdentifier > 1
+        }) {
+            return app.processIdentifier
+        }
+        for app in runningApps where !app.isTerminated && app.processIdentifier > 1 {
+            let name = (app.localizedName ?? "").lowercased()
+            if name == "doubaowork" || name == "豆包工作" {
+                return app.processIdentifier
+            }
+        }
+        return 0
+    }
+
+    static func parseDoubaoFrontendLogChunk(_ text: String) -> [DoubaoLogEvent] {
+        var events: [DoubaoLogEvent] = []
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            if let event = parseDoubaoFrontendLogLine(String(rawLine)) {
+                events.append(event)
+            }
+        }
+        return events
+    }
+
+    static func parseDoubaoFrontendLogLine(_ line: String) -> DoubaoLogEvent? {
+        guard line.contains("Event: ") else {
+            return nil
+        }
+
+        if let markerRange = line.range(of: "Event: agent_runtime_chat_cmd_delivery ") {
+            guard let json = parseDoubaoEventJSON(in: line, after: markerRange),
+                  nonEmptyString(json["phase"]) == "payload_extracted",
+                  let cmdType = intValue(json["cmdType"]) else {
+                return nil
+            }
+            let ext = json["ext"] as? [String: Any]
+            guard let taskId = nonEmptyString(
+                json["task_id"] ?? json["agent_id"] ?? ext?["task_id"] ?? ext?["agent_id"]
+            ) else {
+                return nil
+            }
+            let phase: AgentEventPhase
+            switch cmdType {
+            case 10029:
+                phase = .start
+            case 10030:
+                phase = .stop
+            default:
+                return nil
+            }
+            return DoubaoLogEvent(
+                sessionId: taskId,
+                phase: phase,
+                timestamp: parseDoubaoTimestamp(from: line, json: json)
+            )
+        }
+
+        if let markerRange = line.range(of: "Event: cua_native_tool_call_abort_summary ") {
+            guard let json = parseDoubaoEventJSON(in: line, after: markerRange),
+                  let agentId = nonEmptyString(json["agentId"] ?? json["agent_id"]),
+                  let reason = nonEmptyString(json["reason"])?.lowercased() else {
+                return nil
+            }
+            let terminalReasons: Set<String> = [
+                "agent_finished",
+                "backend_terminal",
+                "user_cancel",
+                "user_aborted",
+                "cancelled",
+                "canceled"
+            ]
+            guard terminalReasons.contains(reason) else {
+                return nil
+            }
+            return DoubaoLogEvent(
+                sessionId: agentId,
+                phase: .stop,
+                timestamp: parseDoubaoTimestamp(from: line, json: json)
+            )
+        }
+
+        if let markerRange = line.range(of: "Event: agent_sandbox_toolcall_exec ") {
+            guard !line.contains(":ERROR:"),
+                  let json = parseDoubaoEventJSON(in: line, after: markerRange),
+                  let agentId = nonEmptyString(json["agentId"] ?? json["agent_id"]),
+                  let status = nonEmptyString(json["status"])?.lowercased(),
+                  status == "start" || status == "success" else {
+                return nil
+            }
+            return DoubaoLogEvent(
+                sessionId: agentId,
+                phase: .heartbeat,
+                timestamp: parseDoubaoTimestamp(from: line, json: json)
+            )
+        }
+
+        if let markerRange = line.range(of: "Event: cua_agent_tool_call_delivery ") {
+            guard let json = parseDoubaoEventJSON(in: line, after: markerRange),
+                  nonEmptyString(json["kind"]) == "sandbox_sse_tool_result_uploaded",
+                  let agentId = nonEmptyString(json["agentId"] ?? json["agent_id"]) else {
+                return nil
+            }
+            return DoubaoLogEvent(
+                sessionId: agentId,
+                phase: .heartbeat,
+                timestamp: parseDoubaoTimestamp(from: line, json: json)
+            )
+        }
+
+        return nil
+    }
+
+    private static func parseDoubaoEventJSON(in line: String, after markerRange: Range<String.Index>) -> [String: Any]? {
+        let remainder = line[markerRange.upperBound...]
+        let endBound = remainder.range(of: "\", source:")?.lowerBound ?? remainder.endIndex
+        let candidate = remainder[..<endBound]
+        guard let openBrace = candidate.firstIndex(of: "{"),
+              let closeBrace = candidate.lastIndex(of: "}"),
+              openBrace <= closeBrace else {
+            return nil
+        }
+        let slice = candidate[openBrace...closeBrace]
+        guard let data = slice.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return object
+    }
+
+    private static func parseDoubaoTimestamp(from line: String, json: [String: Any]) -> Date? {
+        if let ms = json["receivedAtMs"] as? Double, ms > 1_000_000_000_000 {
+            return Date(timeIntervalSince1970: ms / 1000.0)
+        }
+        if let num = json["receivedAtMs"] as? NSNumber,
+           CFGetTypeID(num) != CFBooleanGetTypeID(),
+           num.doubleValue > 1_000_000_000_000 {
+            return Date(timeIntervalSince1970: num.doubleValue / 1000.0)
+        }
+
+        // Fallback: Chromium prefix "[PID:TID:MMDD/HHMMSS.ffffff:INFO:FRONTEND(0)]"
+        guard line.hasPrefix("["),
+              let firstColon = line.firstIndex(of: ":"),
+              let secondColon = line[line.index(after: firstColon)...].firstIndex(of: ":") else {
+            return nil
+        }
+        let afterSecondColon = line.index(after: secondColon)
+        guard let thirdColon = line[afterSecondColon...].firstIndex(of: ":") else {
+            return nil
+        }
+        let token = String(line[afterSecondColon..<thirdColon])
+        let parts = token.split(separator: "/")
+        guard parts.count == 2, parts[0].count == 4, parts[1].count >= 6 else {
+            return nil
+        }
+        let mmdd = parts[0]
+        let timePart = parts[1]
+        guard let month = Int(mmdd.prefix(2)),
+              let day = Int(mmdd.suffix(2)) else {
+            return nil
+        }
+        let timeStr = String(timePart)
+        let dotParts = timeStr.split(separator: ".")
+        let hms = String(dotParts[0])
+        guard hms.count == 6,
+              let hour = Int(hms.prefix(2)),
+              let minute = Int(hms.dropFirst(2).prefix(2)),
+              let second = Int(hms.suffix(2)) else {
+            return nil
+        }
+        let micros: Int
+        if dotParts.count == 2 {
+            let frac = String(dotParts[1].prefix(6)).padding(toLength: 6, withPad: "0", startingAt: 0)
+            micros = Int(frac) ?? 0
+        } else {
+            micros = 0
+        }
+
+        let calendar = Calendar.current
+        let now = Date()
+        let currentYear = calendar.component(.year, from: now)
+        var components = DateComponents(
+            year: currentYear,
+            month: month,
+            day: day,
+            hour: hour,
+            minute: minute,
+            second: second,
+            nanosecond: micros * 1000
+        )
+        guard var parsed = calendar.date(from: components) else {
+            return nil
+        }
+        if parsed.timeIntervalSince(now) > 86400 {
+            components.year = currentYear - 1
+            if let rolledBack = calendar.date(from: components) {
+                parsed = rolledBack
+            }
+        }
+        return parsed
     }
 
     private static func parseLogTimestamp(from line: String) -> Date? {
