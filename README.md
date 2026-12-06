@@ -72,7 +72,7 @@ ScreenStay 默认运行在**严格模式**：媒体方面只识别 macOS 右上�
 
 ### 方式二：使用 ZIP 或安装脚本
 
-- 下载 [ScreenStay-1.3.3.zip](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.3/ScreenStay-1.3.3.zip），解压后移至 `/Applications`。
+- 下载 [ScreenStay-1.3.3.zip](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.3/ScreenStay-1.3.3.zip)），解压后移至 `/Applications`。
 - 或克隆仓库后双击 `install.command`，脚本会自动安装到 `/Applications` 并启动。
 
 > [!TIP]
