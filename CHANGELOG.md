@@ -2,20 +2,21 @@
 
 本文件记录 ScreenStay 从 1.0.0 到当前版本的变更。
 
-[使用说明](README.md) · [下载 1.3.3 DMG](dist/ScreenStay-1.3.3.dmg) · [下载 1.3.3 ZIP](dist/ScreenStay-1.3.3.zip)
+[使用说明](README.md) · [下载 1.3.4 DMG](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.4/ScreenStay-1.3.4.dmg) · [下载 1.3.4 ZIP](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.4/ScreenStay-1.3.4.zip)
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | **1.3.3**（Build 10） |
+| 当前版本 | **1.3.4**（Build 11） |
 | 适用系统 | macOS 13 及以上 |
 | 架构 | Apple Silicon（arm64）+ Intel（x86_64） |
-| 最新变化 | 新增豆包工作零配置日志检测与 Claude 桌面端会话监听，移除 Gemini CLI，补齐迟到事件与历史回放保护 |
+| 最新变化 | 新增 Qoder / Qoder CN 任务检测与 Hook 接入，关于页面同步显示 1.3.4，刷新应用图标 |
 
-> **建议：** 所有旧版本用户直接升级到 1.3.3。升级不会清除总开关、严格模式或登录项设置。
+> **建议：** 所有旧版本用户直接升级到 1.3.4。升级不会清除总开关、严格模式或登录项设置。
 
 ## 目录
 
 - [版本总览](#版本总览)
+- [1.3.4](#134---2026-12-13)
 - [1.3.3](#133---2026-12-06)
 - [1.3.2](#132---2026-11-29)
 - [1.3.1](#131---2026-11-28)
@@ -33,6 +34,7 @@
 
 | 版本 | 日期 | 类型 | 摘要 |
 | --- | --- | --- | --- |
+| [1.3.4](#134---2026-12-13) | 2026-12-13 | 功能 | 新增 Qoder / Qoder CN 任务检测与 Hook 接入，关于页面显示 1.3.4 |
 | [1.3.3](#133---2026-12-06) | 2026-12-06 | 功能 | 新增豆包工作零配置检测与 Claude 桌面端监听，移除 Gemini CLI |
 | [1.3.2](#132---2026-11-29) | 2026-11-29 | 修复 | 支持 Trae CN 探测、`~/.trae-cn/hooks.json` 与 `version: 1` 嵌套 Hook 格式 |
 | [1.3.1](#131---2026-11-28) | 2026-11-28 | 修复 | 修复会话键迁移/停止匹配、长思考续期、非数组配置保护与 `pmset` ASCII 断言名 |
@@ -43,6 +45,24 @@
 | [1.2.0](#120---2026-11-04) | 2026-11-04 | 功能 | 新增“仅系统媒体播放时触发”严格模式开关 |
 | [1.1.0](#110---2026-11-03) | 2026-11-03 | 功能 | 右键菜单显示其他影响熄屏的应用 |
 | [1.0.0](#100---2026-11-03) | 2026-11-03 | 首发 | 菜单栏开关、媒体播放检测、防熄屏、开机自启 |
+
+---
+
+## 1.3.4 - 2026-12-13
+
+**版本号：** `CFBundleShortVersionString = 1.3.4`，`CFBundleVersion = 11`
+
+### 新增
+
+- **Qoder / Qoder CN 任务检测**：国际版与国内版均支持零配置监听 `~/.qoder/projects/`、`~/.qoder-cn/projects/` 会话记录，识别任务开始、工具调用、心跳与结束状态。
+- **Qoder Hook 接入**：支持写入或移除 `~/.qoder/settings.json`、`~/.qoder-cn/settings.json`，自动保留用户已有 Hook 与插件配置，并兼容 `queryend` 事件。
+- **诊断与自检覆盖**：`--diagnose`、`--selftest-agents` 增加 Qoder 检测、Hook 安装/卸载、会话状态分类与实时监听释放测试。
+
+### 变更
+
+- **关于页面版本同步**：关于面板与 `--version` 统一从 App Bundle 读取版本号，本版显示 `1.3.4`。
+- **应用图标刷新**：更新菜单栏与安装包使用的应用图标资源。
+- **Agent 数量更新**：README 与诊断文案同步为 9 个主流 Agent。
 
 ---
 
@@ -311,7 +331,7 @@ PreventUserIdleSystemSleep named: "ScreenStay: media is playing"
 
 ## 升级建议
 
-- 从任意旧版本升级：请使用 **1.3.3**。
+- 从任意旧版本升级：请使用 **1.3.4**。
 - 如果之前注册过开机自启，移动 App 到 `/Applications` 后，建议在右键菜单中关闭再重新打开一次“开机自动启动”。
 - 升级不会清除已有偏好设置（总开关、严格模式、登录项状态）。
 
@@ -320,11 +340,11 @@ PreventUserIdleSystemSleep named: "ScreenStay: media is playing"
 版本号遵循 `主版本.次版本.修订号`：
 
 - **次版本**（1.3.0）：新增功能或行为变化。
-- **修订号**（1.3.3）：新增接入方式或修复、兼容性改进，不改变主要交互。
-- `CFBundleVersion` 每次发布递增，当前为 `10`。
+- **修订号**（1.3.4）：新增接入方式或修复、兼容性改进，不改变主要交互。
+- `CFBundleVersion` 每次发布递增，当前为 `11`。
 
 ## 相关链接
 
 - [使用说明 Markdown](README.md)
-- [下载最新 DMG](dist/ScreenStay-1.3.3.dmg)
-- [下载最新 ZIP](dist/ScreenStay-1.3.3.zip)
+- [下载最新 DMG](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.4/ScreenStay-1.3.4.dmg)
+- [下载最新 ZIP](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.4/ScreenStay-1.3.4.zip)
