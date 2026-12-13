@@ -22,12 +22,11 @@ ICONSET = ROOT / ".build" / "AppIcon.iconset"
 SCALE = 2
 SIZE = 1024 * SCALE
 
-PAPER = (248, 249, 245)
+PAPER = (255, 255, 255)
 PAPER_SOFT = (255, 255, 255)
 ACCENT_SOFT = (234, 241, 233)
 GREEN = (57, 116, 94)  # --green #39745e
 INK = (36, 59, 52)      # --ink #243b34
-LINE = (220, 228, 220)  # --line #dce4dc
 
 
 def gradient(size: int, c0: tuple[int, int, int], c1: tuple[int, int, int]) -> Image.Image:
@@ -61,13 +60,7 @@ def continuous_corner_mask(size: int) -> Image.Image:
 
 
 def draw_icon() -> Image.Image:
-    face = gradient(SIZE, PAPER, ACCENT_SOFT).convert("RGBA")
-
-    glow = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(glow)
-    gd.ellipse((-SIZE * 0.15, -SIZE * 0.25, SIZE * 0.55, SIZE * 0.45), fill=(*GREEN, 32))
-    gd.ellipse((SIZE * 0.45, SIZE * 0.55, SIZE * 1.2, SIZE * 1.25), fill=(*LINE, 100))
-    face.alpha_composite(glow.filter(ImageFilter.GaussianBlur(int(80 * SCALE))))
+    face = gradient(SIZE, PAPER, PAPER).convert("RGBA")
 
     # Screen rectangle centered on the canvas; stand hangs below.
     mon_w = int(720 * SCALE)
@@ -182,17 +175,6 @@ def draw_icon() -> Image.Image:
         ),
         fill=(*GREEN, 255),
     )
-
-    highlight = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
-    hd = ImageDraw.Draw(highlight)
-    hd.arc(
-        (int(28 * SCALE), int(18 * SCALE), SIZE - int(28 * SCALE), SIZE - int(18 * SCALE)),
-        start=200,
-        end=340,
-        fill=(255, 255, 255, 80),
-        width=int(12 * SCALE),
-    )
-    face.alpha_composite(highlight.filter(ImageFilter.GaussianBlur(int(5 * SCALE))))
 
     mask = continuous_corner_mask(SIZE)
     out = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
