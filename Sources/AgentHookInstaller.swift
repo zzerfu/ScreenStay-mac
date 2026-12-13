@@ -99,6 +99,21 @@ final class AgentHookInstaller {
                 urls.append(intlURL)
             }
             return urls
+        case .qoder:
+            let fm = FileManager.default
+            let intlURL = homeDirectory.appendingPathComponent(".qoder/settings.json")
+            let cnURL = homeDirectory.appendingPathComponent(".qoder-cn/settings.json")
+            var urls: [URL] = []
+            if isQoderIntlDetected() || fm.fileExists(atPath: intlURL.path) {
+                urls.append(intlURL)
+            }
+            if isQoderCNDetected() || fm.fileExists(atPath: cnURL.path) {
+                urls.append(cnURL)
+            }
+            if urls.isEmpty {
+                urls.append(intlURL)
+            }
+            return urls
         case .doubaoWork:
             return []
         }
@@ -239,6 +254,10 @@ final class AgentHookInstaller {
                 ], timeoutSeconds: 5, path: url.path)
             case .trae:
                 try installTraeStyle(into: &root, path: url.path)
+            case .qoder:
+                try installClaudeStyle(into: &root, agent: .qoder, events: [
+                    "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SessionEnd"
+                ], timeoutSeconds: 5, path: url.path)
             case .doubaoWork:
                 break
             }
@@ -274,6 +293,11 @@ final class AgentHookInstaller {
             targetURLs = [
                 homeDirectory.appendingPathComponent(".trae/hooks.json"),
                 homeDirectory.appendingPathComponent(".trae-cn/hooks.json")
+            ]
+        } else if agent == .qoder {
+            targetURLs = [
+                homeDirectory.appendingPathComponent(".qoder/settings.json"),
+                homeDirectory.appendingPathComponent(".qoder-cn/settings.json")
             ]
         } else {
             targetURLs = [configURL(for: agent)]
@@ -442,6 +466,21 @@ final class AgentHookInstaller {
             || binaryExists(["trae"])
     }
 
+    private func isQoderCNDetected() -> Bool {
+        dirExists(".qoder-cn")
+            || dirExists("Library/Application Support/com.qodercn.app.stable")
+            || dirExists("Library/Application Support/Qoder CN")
+            || appExists(["Qoder CN.app", "QoderCN.app"])
+            || binaryExists(["qoder-cn", "qodercli-cn"])
+    }
+
+    private func isQoderIntlDetected() -> Bool {
+        dirExists(".qoder")
+            || dirExists("Library/Application Support/com.qoder.app.stable")
+            || appExists(["Qoder.app"])
+            || binaryExists(["qoder", "qodercli"])
+    }
+
     func isAgentDetected(_ agent: AgentKind) -> Bool {
         switch agent {
         case .claudeCode:
@@ -465,6 +504,10 @@ final class AgentHookInstaller {
                 || dirExists("Library/Application Support/WorkBuddy")
         case .trae:
             return isTraeCNDetected() || isTraeIntlDetected()
+        case .qoder:
+            return isQoderCNDetected()
+                || isQoderIntlDetected()
+                || dirExists("Library/Application Support/Qoder")
         case .doubaoWork:
             return dirExists("Library/Application Support/DoubaoWork")
                 || appExists(["DoubaoWork.app", "豆包工作.app"])
@@ -501,6 +544,8 @@ final class AgentHookInstaller {
                 "Library/Application Support/Trae/logs",
                 "Library/Application Support/TRAE/logs"
             ]
+        case .qoder:
+            relatives = [".qoder/projects", ".qoder-cn/projects"]
         case .doubaoWork:
             relatives = ["Library/Application Support/DoubaoWork/sdk_storage/log"]
         case .cursor, .workbuddy:

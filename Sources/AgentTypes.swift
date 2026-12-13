@@ -22,6 +22,7 @@ enum AgentKind: String, CaseIterable, Codable, Hashable {
     case deepseekHarness = "deepseek-harness"
     case workbuddy = "workbuddy"
     case trae = "trae"
+    case qoder = "qoder"
     case doubaoWork = "doubao-work"
 
     var displayName: String {
@@ -40,6 +41,8 @@ enum AgentKind: String, CaseIterable, Codable, Hashable {
             return "WorkBuddy"
         case .trae:
             return "Trae / Trae CN"
+        case .qoder:
+            return "Qoder / Qoder CN"
         case .doubaoWork:
             return "豆包工作"
         }
@@ -89,6 +92,8 @@ enum AgentKind: String, CaseIterable, Codable, Hashable {
             return .workbuddy
         case "trae", "trae-ide", "trae-cn", "traecn", "trae-cn-ide":
             return .trae
+        case "qoder", "qoder-cn", "qodercn", "qoder-cli", "qodercli", "qoder-ide":
+            return .qoder
         case "doubao-work", "doubaowork", "doubao", "豆包工作", "豆包":
             return .doubaoWork
         default:

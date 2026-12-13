@@ -195,6 +195,14 @@ final class AgentSessionWatcher {
                 rootPath: homeDirectory.appendingPathComponent("Library/Application Support/TRAE/logs").path
             ),
             WatchTarget(
+                agent: .qoder,
+                rootPath: homeDirectory.appendingPathComponent(".qoder/projects").path
+            ),
+            WatchTarget(
+                agent: .qoder,
+                rootPath: homeDirectory.appendingPathComponent(".qoder-cn/projects").path
+            ),
+            WatchTarget(
                 agent: .doubaoWork,
                 rootPath: homeDirectory.appendingPathComponent("Library/Application Support/DoubaoWork/sdk_storage/log").path
             )
@@ -387,6 +395,8 @@ final class AgentSessionWatcher {
         let ownerPID: Int32
         if target.agent == .claudeCode, target.rootPath.contains("Library/Application Support/Claude") {
             ownerPID = runningClaudeDesktopPID()
+        } else if target.agent == .qoder {
+            ownerPID = runningQoderPID(forRoot: target.rootPath)
         } else {
             ownerPID = 0
         }
@@ -486,7 +496,7 @@ final class AgentSessionWatcher {
 
     private static func classifyRecord(agent: AgentKind, record: [String: Any]) -> AgentEventPhase? {
         switch agent {
-        case .claudeCode:
+        case .claudeCode, .qoder:
             return classifyClaudeRecord(record)
         case .codex:
             return classifyCodexRecord(record)
@@ -1032,6 +1042,36 @@ final class AgentSessionWatcher {
         }) {
             return app.processIdentifier
         }
+        return 0
+    }
+
+    private func runningQoderPID(forRoot rootPath: String) -> Int32 {
+        guard isRealUserHome else { return 0 }
+
+        let normalized = rootPath.lowercased()
+        let wantsCN = normalized.contains("/.qoder-cn/") || normalized.hasSuffix("/.qoder-cn")
+        let preferredBundleIDs = wantsCN ? ["com.qodercn.app"] : ["com.qoder.app", "com.qodercn.app"]
+
+        let runningApps = NSWorkspace.shared.runningApplications
+        for bundleID in preferredBundleIDs {
+            if let app = runningApps.first(where: {
+                $0.bundleIdentifier?.lowercased() == bundleID && !$0.isTerminated && $0.processIdentifier > 1
+            }) {
+                return app.processIdentifier
+            }
+        }
+
+        for app in runningApps where !app.isTerminated && app.processIdentifier > 1 {
+            let name = (app.localizedName ?? "").lowercased()
+            if wantsCN {
+                if name == "qoder cn" || name == "qodercn" {
+                    return app.processIdentifier
+                }
+            } else if name == "qoder" {
+                return app.processIdentifier
+            }
+        }
+
         return 0
     }
 

@@ -93,6 +93,7 @@ enum AgentHookCLI {
 
         case "stop",
              "afteragent",
+             "queryend",
              "interrupt":
             return .stop
 

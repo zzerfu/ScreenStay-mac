@@ -153,7 +153,7 @@ enum AgentSelfTest {
         defer { try? fm.removeItem(at: tempRoot) }
 
         let tests: [(String, () throws -> Void)] = [
-            ("Hook installer (7 hook agents + Claude Desktop + DoubaoWork)", {
+            ("Hook installer (8 hook agents + Claude Desktop + DoubaoWork)", {
                 try testHookInstaller(tempRoot: tempRoot, binaryPath: binaryPath)
             }),
             ("Hook CLI stdout & fail-open latency", {
@@ -297,6 +297,16 @@ enum AgentSelfTest {
                         ["name": "user-trae", "enabled": true, "type": "command", "command": "echo user-trae"]
                     ]
                 ]
+            ]),
+            (".qoder/settings.json", [
+                "enabledPlugins": [
+                    "qoder-context@qoderapp-bundler": true
+                ],
+                "hooks": [
+                    "Stop": [
+                        ["matcher": "", "hooks": [["type": "command", "command": "echo user-qoder-stop"]]]
+                    ]
+                ]
             ])
         ]
 
@@ -347,6 +357,11 @@ enum AgentSelfTest {
 
         let agyAfter = try String(contentsOf: installer.configURL(for: .antigravity), encoding: .utf8)
         try expect(agyAfter.contains("echo user-agy"), "Antigravity user hook lost after uninstall")
+
+        let qoderAfter = try String(contentsOf: installer.configURL(for: .qoder), encoding: .utf8)
+        try expect(qoderAfter.contains("echo user-qoder-stop"), "Qoder user hook lost after uninstall")
+        try expect(qoderAfter.contains("qoder-context@qoderapp-bundler"), "Qoder unrelated enabledPlugins lost")
+        try expect(!qoderAfter.contains("--hook qoder"), "Qoder ScreenStay hook left behind")
 
         // Nested Trae schema preservation test
         let nestedTraeHome = tempRoot.appendingPathComponent("home-trae-nested")
@@ -568,6 +583,43 @@ enum AgentSelfTest {
         try expect(doubaoInstallAll.errors.isEmpty, "installAllDetected must succeed cleanly with DoubaoWork present")
         try expect(!doubaoInstallAll.installed.contains(where: { $0.agent == .doubaoWork }), "installAllDetected must skip DoubaoWork")
         try expect(try !doubaoInstaller.uninstall(agent: .doubaoWork), "uninstall(doubaoWork) must return false")
+
+        // Qoder CN-only detection, ~/.qoder-cn/settings.json target, and log root detection
+        let qoderCNHome = tempRoot.appendingPathComponent("home-qoder-cn")
+        try fm.createDirectory(at: qoderCNHome.appendingPathComponent(".qoder-cn/projects"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: qoderCNHome.appendingPathComponent("Library/Application Support/Qoder/qodercli"), withIntermediateDirectories: true)
+        let qoderCNInstaller = AgentHookInstaller(homeDirectory: qoderCNHome, executablePath: binaryPath)
+        try expect(qoderCNInstaller.isAgentDetected(.qoder), "Qoder CN should be detected via ~/.qoder-cn")
+        try expect(qoderCNInstaller.hasSessionLogRoot(.qoder), "Qoder CN should detect ~/.qoder-cn/projects")
+        let qoderCNHookURL = qoderCNHome.appendingPathComponent(".qoder-cn/settings.json")
+        let qoderIntlHookURL = qoderCNHome.appendingPathComponent(".qoder/settings.json")
+        try expect(qoderCNInstaller.configURL(for: .qoder).path == qoderCNHookURL.path, "Qoder CN should target ~/.qoder-cn/settings.json")
+        try qoderCNInstaller.install(agent: .qoder)
+        try expect(fm.fileExists(atPath: qoderCNHookURL.path), "~/.qoder-cn/settings.json should be created")
+        try expect(!fm.fileExists(atPath: qoderIntlHookURL.path), "~/.qoder/settings.json must not be created for Qoder CN-only home")
+        try expect(qoderCNInstaller.status(for: .qoder).hookInstalled, "Qoder CN should report hookInstalled=true")
+        try expect(try qoderCNInstaller.uninstall(agent: .qoder), "Qoder CN uninstall should return true")
+        try expect(!qoderCNInstaller.status(for: .qoder).hookInstalled, "Qoder CN should be uninstalled cleanly")
+
+        // Menu ordering invariant: Qoder right above 豆包工作, and pure-Chinese names at the bottom
+        let allCases = AgentKind.allCases
+        if let qoderIndex = allCases.firstIndex(of: .qoder),
+           let doubaoIndex = allCases.firstIndex(of: .doubaoWork) {
+            try expect(qoderIndex + 1 == doubaoIndex, "Qoder must appear immediately above 豆包工作")
+        } else {
+            try expect(false, "AgentKind.allCases missing .qoder or .doubaoWork")
+        }
+        var seenPureChinese = false
+        for agent in allCases {
+            let hasASCIIAlpha = agent.displayName.unicodeScalars.contains {
+                $0.isASCII && (($0.value >= 65 && $0.value <= 90) || ($0.value >= 97 && $0.value <= 122))
+            }
+            if !hasASCIIAlpha {
+                seenPureChinese = true
+            } else {
+                try expect(!seenPureChinese, "Pure-Chinese agent names must stay at the bottom of the menu")
+            }
+        }
     }
 
     private static func testHookCLISubprocess(tempRoot: URL, binaryPath: String) throws {
@@ -575,7 +627,7 @@ enum AgentSelfTest {
             AgentHookCLI.stdoutResponse(agent: .cursor, rawEvent: "beforeSubmitPrompt") == "{\"continue\":true}",
             "Cursor beforeSubmitPrompt stdout mismatch"
         )
-        for agent in [AgentKind.claudeCode, .codex, .antigravity, .workbuddy, .trae] {
+        for agent in [AgentKind.claudeCode, .codex, .antigravity, .workbuddy, .trae, .qoder] {
             try expect(
                 AgentHookCLI.stdoutResponse(agent: agent, rawEvent: "Stop") == "{}",
                 "\(agent.cliName) stdout mismatch"
@@ -971,6 +1023,30 @@ enum AgentSelfTest {
         try expect(
             AgentSessionWatcher.classifyJSONLTail(agent: .claudeCode, data: claudeTrailingMeta) == .stop,
             "Claude end_turn followed by trailing metadata lines must still classify as stop"
+        )
+
+        // Qoder / Qoder CN session transcript
+        let qoderUser = Data("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n".utf8)
+        try expect(
+            AgentSessionWatcher.classifyJSONLTail(agent: .qoder, data: qoderUser) == .heartbeat,
+            "Qoder user should classify as heartbeat"
+        )
+        let qoderTool = Data("{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"stop_reason\":\"tool_use\",\"content\":[{\"type\":\"tool_use\"}]}}\n".utf8)
+        try expect(
+            AgentSessionWatcher.classifyJSONLTail(agent: .qoder, data: qoderTool) == .heartbeat,
+            "Qoder tool_use should classify as heartbeat"
+        )
+        let qoderDoneWithTrailingMeta = Data("""
+        {"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}
+        {"type":"active-leaf","leafUuid":"u1"}
+        {"type":"last-prompt","lastPrompt":"hi"}
+        {"type":"workspace-directories","directories":["/tmp"]}
+        {"type":"runtime-config","model":"auto"}
+        {"type":"active-leaf","leafUuid":"u2"}
+        """.utf8)
+        try expect(
+            AgentSessionWatcher.classifyJSONLTail(agent: .qoder, data: qoderDoneWithTrailingMeta) == .stop,
+            "Qoder end_turn followed by trailing metadata lines must classify as stop"
         )
 
         // Codex
@@ -1551,5 +1627,33 @@ enum AgentSelfTest {
         """.utf8))
         Thread.sleep(forTimeInterval: 0.4)
         try expect(!monitor.state.isActive, "late DoubaoWork tool upload/error after stop must not resurrect task")
+
+        // Qoder CN projects/*.jsonl live trigger & release
+        let qoderProjectDir = fsHome.appendingPathComponent(".qoder-cn/projects/workspace")
+        try FileManager.default.createDirectory(at: qoderProjectDir, withIntermediateDirectories: true)
+        monitor.stop()
+        monitor.start()
+        try expect(monitor.watchedAgents.contains(.qoder), "FSEvents watcher should detect .qoder-cn/projects")
+        let qoderSessionFile = qoderProjectDir.appendingPathComponent("qoder-live.jsonl")
+        try Data("{\"type\":\"user\",\"message\":{\"role\":\"user\"}}\n".utf8).write(to: qoderSessionFile)
+        try expect(
+            waitUntil(timeout: 4.0) {
+                monitor.state.isActive && monitor.state.primaryAgentName == "Qoder / Qoder CN"
+            },
+            "FSEvents watcher did not pick up Qoder CN session start"
+        )
+        let qoderHandle = try FileHandle(forWritingTo: qoderSessionFile)
+        try qoderHandle.seekToEnd()
+        try qoderHandle.write(contentsOf: Data("""
+        {"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn"}}
+        {"type":"last-prompt","lastPrompt":"done"}
+        {"type":"active-leaf","leafUuid":"leaf-1"}
+
+        """.utf8))
+        try qoderHandle.close()
+        try expect(
+            waitUntil(timeout: 6.0) { !monitor.state.isActive },
+            "FSEvents watcher did not release on Qoder CN end_turn"
+        )
     }
 }
