@@ -11,9 +11,9 @@
     <img src="https://img.shields.io/badge/Network-Offline-475569?style=flat" alt="Offline" />
   </p>
   <p>
-    <a href="https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.4/ScreenStay-1.3.4.dmg"><strong>下载 DMG（1.3.4）</strong></a>
+    <a href="https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.5/ScreenStay-1.3.5.dmg"><strong>下载 DMG（1.3.5）</strong></a>
     &nbsp;·&nbsp;
-    <a href="https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.4/ScreenStay-1.3.4.zip">下载 ZIP</a>
+    <a href="https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.5/ScreenStay-1.3.5.zip">下载 ZIP</a>
     &nbsp;·&nbsp;
     <a href="https://tools.zzerfu.cn/ScreenStay/">产品官网</a>
     &nbsp;·&nbsp;
@@ -60,19 +60,19 @@ ScreenStay 默认运行在**严格模式**：媒体方面只识别 macOS 右上�
 
 - **极简交互**：左键单击菜单栏图标即时开启 / 关闭，右键打开完整设置菜单，内置「影响熄屏的应用」排查列表。
 - **系统原生实现**：按需创建 `PreventUserIdleDisplaySleep` 与 `PreventUserIdleSystemSleep` 电源断言，通过 `SMAppService` 注册开机自启。
-- **通用二进制**：当前版本 `1.3.4`（Build 11），支持 macOS 13 及以上，原生适配 Apple Silicon 与 Intel。
+- **通用二进制**：当前版本 `1.3.5`（Build 14），支持 macOS 13 及以上，原生适配 Apple Silicon 与 Intel。
 
 ## 安装
 
 ### 方式一：下载 DMG 安装包（推荐）
 
-1. 前往 [GitHub Releases](https://github.com/zzerfu/ScreenStay-mac/releases/latest) 下载 `ScreenStay-1.3.4.dmg`。
+1. 前往 [GitHub Releases](https://github.com/zzerfu/ScreenStay-mac/releases/latest) 下载 `ScreenStay-1.3.5.dmg`。
 2. 双击 DMG，将 **ScreenStay** 拖入「应用程序」文件夹。
 3. 打开应用，菜单栏右上角会出现显示器图标。
 
 ### 方式二：使用 ZIP 或安装脚本
 
-- 下载 [ScreenStay-1.3.4.zip](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.4/ScreenStay-1.3.4.zip)，解压后移至 `/Applications`。
+- 下载 [ScreenStay-1.3.5.zip](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.5/ScreenStay-1.3.5.zip)，解压后移至 `/Applications`。
 - 或克隆仓库后双击 `install.command`，脚本会自动安装到 `/Applications` 并启动。
 
 > [!TIP]

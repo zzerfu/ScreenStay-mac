@@ -2,20 +2,21 @@
 
 本文件记录 ScreenStay 从 1.0.0 到当前版本的变更。
 
-[使用说明](README.md) · [下载 1.3.4 DMG](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.4/ScreenStay-1.3.4.dmg) · [下载 1.3.4 ZIP](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.4/ScreenStay-1.3.4.zip)
+[使用说明](README.md) · [下载 1.3.5 DMG](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.5/ScreenStay-1.3.5.dmg) · [下载 1.3.5 ZIP](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.5/ScreenStay-1.3.5.zip)
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | **1.3.4**（Build 11） |
+| 当前版本 | **1.3.5**（Build 14） |
 | 适用系统 | macOS 13 及以上 |
 | 架构 | Apple Silicon（arm64）+ Intel（x86_64） |
-| 最新变化 | 新增 Qoder / Qoder CN 任务检测与 Hook 接入，关于页面同步显示 1.3.4，刷新应用图标 |
+| 最新变化 | 新增 ZCode 任务检测与 Hook 接入（共 10 个 Agent），构建号自动递增并在版本信息中显示 Build 号 |
 
-> **建议：** 所有旧版本用户直接升级到 1.3.4。升级不会清除总开关、严格模式或登录项设置。
+> **建议：** 所有旧版本用户直接升级到 1.3.5。升级不会清除总开关、严格模式或登录项设置。
 
 ## 目录
 
 - [版本总览](#版本总览)
+- [1.3.5](#135---2026-12-16)
 - [1.3.4](#134---2026-12-13)
 - [1.3.3](#133---2026-12-06)
 - [1.3.2](#132---2026-11-29)
@@ -34,6 +35,7 @@
 
 | 版本 | 日期 | 类型 | 摘要 |
 | --- | --- | --- | --- |
+| [1.3.5](#135---2026-12-16) | 2026-12-16 | 功能 | 新增 ZCode 任务检测与 Hook 接入（共 10 个 Agent），构建号自动递增 |
 | [1.3.4](#134---2026-12-13) | 2026-12-13 | 功能 | 新增 Qoder / Qoder CN 任务检测与 Hook 接入，关于页面显示 1.3.4 |
 | [1.3.3](#133---2026-12-06) | 2026-12-06 | 功能 | 新增豆包工作零配置检测与 Claude 桌面端监听，移除 Gemini CLI |
 | [1.3.2](#132---2026-11-29) | 2026-11-29 | 修复 | 支持 Trae CN 探测、`~/.trae-cn/hooks.json` 与 `version: 1` 嵌套 Hook 格式 |
@@ -45,6 +47,25 @@
 | [1.2.0](#120---2026-11-04) | 2026-11-04 | 功能 | 新增“仅系统媒体播放时触发”严格模式开关 |
 | [1.1.0](#110---2026-11-03) | 2026-11-03 | 功能 | 右键菜单显示其他影响熄屏的应用 |
 | [1.0.0](#100---2026-11-03) | 2026-11-03 | 首发 | 菜单栏开关、媒体播放检测、防熄屏、开机自启 |
+
+---
+
+## 1.3.5 - 2026-12-16
+
+**版本号：** `CFBundleShortVersionString = 1.3.5`，`CFBundleVersion = 14`
+
+### 新增
+
+- **ZCode 任务检测与 Hook 接入**：支持写入或移除 `~/.zcode/cli/config.json` 中的 `hooks`（`UserPromptSubmit`、`PostToolUse`、`PostToolUseFailure`、`PermissionRequest`、`Stop`），自动保留用户已有的 `mcp` 等配置；ZCode Hook 不输出 stdout，并兼容 `PostToolUseFailure` 事件。
+- **诊断与自检覆盖**：`--selftest-agents` 增加 ZCode Hook 安装 / 卸载、`hooks.enabled` 置位、`hooks.events` 结构异常保护、空 stdout 与 fail-open 延迟等测试。
+
+### 变更
+
+- **构建号自动递增**：`build.sh` 每次构建都会将 `CFBundleVersion` 加 1 并写入校验，设置 `SCREENSTAY_SKIP_BUILD_BUMP=1` 可跳过；构建号不再手动重置或复用。
+- **版本信息显示 Build 号**：`--version` 与关于面板同步显示 Build 号，本版为 `1.3.5`（Build 14）。
+- **应用图标更新**：应用图标改为白色背景。
+- **Agent 数量更新**：README 与诊断文案同步为 10 个主流 Agent。
+- **工程协作文档**：新增 `AGENTS.md` / `CLAUDE.md` 构建号约定，`.gitignore` 补充忽略打包产物与本地工具状态。
 
 ---
 
@@ -331,7 +352,7 @@ PreventUserIdleSystemSleep named: "ScreenStay: media is playing"
 
 ## 升级建议
 
-- 从任意旧版本升级：请使用 **1.3.4**。
+- 从任意旧版本升级：请使用 **1.3.5**。
 - 如果之前注册过开机自启，移动 App 到 `/Applications` 后，建议在右键菜单中关闭再重新打开一次“开机自动启动”。
 - 升级不会清除已有偏好设置（总开关、严格模式、登录项状态）。
 
@@ -340,11 +361,11 @@ PreventUserIdleSystemSleep named: "ScreenStay: media is playing"
 版本号遵循 `主版本.次版本.修订号`：
 
 - **次版本**（1.3.0）：新增功能或行为变化。
-- **修订号**（1.3.4）：新增接入方式或修复、兼容性改进，不改变主要交互。
-- `CFBundleVersion` 每次发布递增，当前为 `11`。
+- **修订号**（1.3.5）：新增接入方式或修复、兼容性改进，不改变主要交互。
+- `CFBundleVersion` 每次构建递增，当前为 `14`。
 
 ## 相关链接
 
 - [使用说明 Markdown](README.md)
-- [下载最新 DMG](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.4/ScreenStay-1.3.4.dmg)
-- [下载最新 ZIP](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.4/ScreenStay-1.3.4.zip)
+- [下载最新 DMG](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.5/ScreenStay-1.3.5.dmg)
+- [下载最新 ZIP](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.5/ScreenStay-1.3.5.zip)
