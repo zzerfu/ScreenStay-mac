@@ -50,6 +50,9 @@ enum AgentHookCLI {
     }
 
     static func stdoutResponse(agent: AgentKind?, rawEvent: String) -> String {
+        if agent == .zcode {
+            return ""
+        }
         let normalized = rawEvent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if agent == .cursor, normalized == "beforesubmitprompt" || normalized == "start" {
             return "{\"continue\":true}"
@@ -75,6 +78,7 @@ enum AgentHookCLI {
 
         case "heartbeat",
              "posttooluse",
+             "posttoolusefailure",
              "pretooluse",
              "postinvocation",
              "aftertool",
@@ -106,7 +110,9 @@ enum AgentHookCLI {
     }
 
     private static func emitStdout(agent: AgentKind?, rawEvent: String) {
-        let text = stdoutResponse(agent: agent, rawEvent: rawEvent) + "\n"
+        let response = stdoutResponse(agent: agent, rawEvent: rawEvent)
+        guard !response.isEmpty else { return }
+        let text = response + "\n"
         fputs(text, stdout)
         fflush(stdout)
     }

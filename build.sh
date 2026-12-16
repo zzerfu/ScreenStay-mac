@@ -105,7 +105,34 @@ lipo -create \
     "$BUILD/libScreenStayNowPlaying-x86_64.dylib" \
     -output "$STAGED_APP/Contents/Resources/libScreenStayNowPlaying.dylib"
 
-cp "$ROOT/Resources/Info.plist" "$STAGED_APP/Contents/Info.plist"
+PLIST="$ROOT/Resources/Info.plist"
+SHORT_VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST")"
+CURRENT_BUILD="$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST")"
+if [[ ! "$CURRENT_BUILD" =~ ^[0-9]+$ ]]; then
+    echo "CFBundleVersion 必须是整数，当前为: $CURRENT_BUILD" >&2
+    exit 1
+fi
+
+if [[ "${SCREENSTAY_SKIP_BUILD_BUMP:-0}" == "1" ]]; then
+    EFFECTIVE_BUILD="$CURRENT_BUILD"
+    echo "==> 跳过构建号递增 (SCREENSTAY_SKIP_BUILD_BUMP=1): Build $EFFECTIVE_BUILD (v$SHORT_VERSION)"
+else
+    NEXT_BUILD="$((CURRENT_BUILD + 1))"
+    NEXT_BUILD="$NEXT_BUILD" /usr/bin/perl -0777 -i -pe '
+        s{(<key>CFBundleVersion</key>\s*<string>)[0-9]+(</string>)}{$1 . $ENV{NEXT_BUILD} . $2}se
+            or die "Failed to update CFBundleVersion in Info.plist\n";
+    ' "$PLIST"
+    plutil -lint "$PLIST" >/dev/null
+    VERIFIED_BUILD="$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST")"
+    if [[ "$VERIFIED_BUILD" != "$NEXT_BUILD" ]]; then
+        echo "构建号写入校验失败: 期望 $NEXT_BUILD，实际 $VERIFIED_BUILD" >&2
+        exit 1
+    fi
+    EFFECTIVE_BUILD="$NEXT_BUILD"
+    echo "==> 构建号自动递增: Build $CURRENT_BUILD -> $NEXT_BUILD (v$SHORT_VERSION)"
+fi
+
+cp "$PLIST" "$STAGED_APP/Contents/Info.plist"
 cp "$ROOT/Resources/AppIcon.icns" "$STAGED_APP/Contents/Resources/AppIcon.icns"
 cp "$ROOT/Sources/nowplaying-probe.pl" "$STAGED_APP/Contents/Resources/nowplaying-probe.pl"
 
@@ -137,5 +164,5 @@ fi
 lipo -info "$APP/Contents/MacOS/ScreenStay"
 
 echo
-echo "构建完成: $APP"
+echo "构建完成: $APP (v${SHORT_VERSION} Build ${EFFECTIVE_BUILD})"
 echo "运行: open \"$APP\""

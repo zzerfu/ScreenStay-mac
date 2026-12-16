@@ -153,7 +153,7 @@ enum AgentSelfTest {
         defer { try? fm.removeItem(at: tempRoot) }
 
         let tests: [(String, () throws -> Void)] = [
-            ("Hook installer (8 hook agents + Claude Desktop + DoubaoWork)", {
+            ("Hook installer (9 hook agents + Claude Desktop + DoubaoWork)", {
                 try testHookInstaller(tempRoot: tempRoot, binaryPath: binaryPath)
             }),
             ("Hook CLI stdout & fail-open latency", {
@@ -307,6 +307,21 @@ enum AgentSelfTest {
                         ["matcher": "", "hooks": [["type": "command", "command": "echo user-qoder-stop"]]]
                     ]
                 ]
+            ]),
+            (".zcode/cli/config.json", [
+                "mcp": [
+                    "servers": [
+                        "demo": ["command": "echo"]
+                    ]
+                ],
+                "hooks": [
+                    "enabled": false,
+                    "events": [
+                        "Stop": [
+                            ["hooks": [["type": "command", "command": "echo user-zcode-stop"]]]
+                        ]
+                    ]
+                ]
             ])
         ]
 
@@ -344,6 +359,18 @@ enum AgentSelfTest {
         try expect(claudeText.contains("echo user-claude-stop"), "Claude user hook lost")
         try expect(claudeText.contains("\"sonnet\""), "Claude unrelated setting lost")
 
+        let zcodeRaw = try JSONSerialization.jsonObject(with: Data(contentsOf: installer.configURL(for: .zcode))) as? [String: Any]
+        let zcodeHooks = zcodeRaw?["hooks"] as? [String: Any]
+        let zcodeEvents = zcodeHooks?["events"] as? [String: Any]
+        try expect((zcodeHooks?["enabled"] as? Bool) == true, "ZCode hooks.enabled must be set to true")
+        for ev in ["UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Stop"] {
+            try expect(zcodeEvents?[ev] != nil, "ZCode missing event \(ev)")
+        }
+        let zcodeText = try String(contentsOf: installer.configURL(for: .zcode), encoding: .utf8)
+        try expect(!zcodeText.contains("\"matcher\""), "ZCode hooks must omit matcher")
+        try expect(zcodeText.contains("echo user-zcode-stop"), "ZCode user hook lost")
+        try expect(zcodeText.contains("\"mcp\""), "ZCode unrelated mcp setting lost")
+
         // Uninstall all and verify user hooks remain intact
         for agent in AgentKind.allCases where agent.supportsHooks {
             let removed = try installer.uninstall(agent: agent)
@@ -362,6 +389,11 @@ enum AgentSelfTest {
         try expect(qoderAfter.contains("echo user-qoder-stop"), "Qoder user hook lost after uninstall")
         try expect(qoderAfter.contains("qoder-context@qoderapp-bundler"), "Qoder unrelated enabledPlugins lost")
         try expect(!qoderAfter.contains("--hook qoder"), "Qoder ScreenStay hook left behind")
+
+        let zcodeAfter = try String(contentsOf: installer.configURL(for: .zcode), encoding: .utf8)
+        try expect(zcodeAfter.contains("echo user-zcode-stop"), "ZCode user hook lost after uninstall")
+        try expect(zcodeAfter.contains("\"mcp\""), "ZCode unrelated mcp setting lost after uninstall")
+        try expect(!zcodeAfter.contains("--hook zcode"), "ZCode ScreenStay hook left behind")
 
         // Nested Trae schema preservation test
         let nestedTraeHome = tempRoot.appendingPathComponent("home-trae-nested")
@@ -435,6 +467,24 @@ enum AgentSelfTest {
         try expect(
             try String(contentsOf: badHooksURL, encoding: .utf8) == badHooksSeed,
             "non-object root[hooks] file must remain untouched"
+        )
+
+        let badZCodeEventsHome = tempRoot.appendingPathComponent("home-bad-zcode-events")
+        let badZCodeEventsURL = badZCodeEventsHome.appendingPathComponent(".zcode/cli/config.json")
+        try fm.createDirectory(at: badZCodeEventsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let badZCodeEventsSeed = "{\n  \"hooks\" : {\n    \"enabled\" : true,\n    \"events\" : [\"legacy\"]\n  }\n}"
+        try badZCodeEventsSeed.write(to: badZCodeEventsURL, atomically: true, encoding: .utf8)
+        let badZCodeInstaller = AgentHookInstaller(homeDirectory: badZCodeEventsHome, executablePath: binaryPath)
+        var threwBadZCodeEvents = false
+        do {
+            try badZCodeInstaller.install(agent: .zcode)
+        } catch AgentInstallerError.unsupportedStructure {
+            threwBadZCodeEvents = true
+        }
+        try expect(threwBadZCodeEvents, "non-object ZCode hooks.events must throw unsupportedStructure")
+        try expect(
+            try String(contentsOf: badZCodeEventsURL, encoding: .utf8) == badZCodeEventsSeed,
+            "non-object ZCode hooks.events file must remain untouched"
         )
 
         // Mixed non-dict array items preserved across install and uninstall
@@ -601,13 +651,15 @@ enum AgentSelfTest {
         try expect(try qoderCNInstaller.uninstall(agent: .qoder), "Qoder CN uninstall should return true")
         try expect(!qoderCNInstaller.status(for: .qoder).hookInstalled, "Qoder CN should be uninstalled cleanly")
 
-        // Menu ordering invariant: Qoder right above 豆包工作, and pure-Chinese names at the bottom
+        // Menu ordering invariant: Qoder & ZCode above 豆包工作, ZCode immediately above 豆包工作, and pure-Chinese names at the bottom
         let allCases = AgentKind.allCases
         if let qoderIndex = allCases.firstIndex(of: .qoder),
+           let zcodeIndex = allCases.firstIndex(of: .zcode),
            let doubaoIndex = allCases.firstIndex(of: .doubaoWork) {
-            try expect(qoderIndex + 1 == doubaoIndex, "Qoder must appear immediately above 豆包工作")
+            try expect(qoderIndex < doubaoIndex, "Qoder must appear above 豆包工作")
+            try expect(zcodeIndex + 1 == doubaoIndex, "ZCode must appear immediately above 豆包工作")
         } else {
-            try expect(false, "AgentKind.allCases missing .qoder or .doubaoWork")
+            try expect(false, "AgentKind.allCases missing .qoder, .zcode, or .doubaoWork")
         }
         var seenPureChinese = false
         for agent in allCases {
@@ -626,6 +678,10 @@ enum AgentSelfTest {
         try expect(
             AgentHookCLI.stdoutResponse(agent: .cursor, rawEvent: "beforeSubmitPrompt") == "{\"continue\":true}",
             "Cursor beforeSubmitPrompt stdout mismatch"
+        )
+        try expect(
+            AgentHookCLI.stdoutResponse(agent: .zcode, rawEvent: "Stop") == "",
+            "ZCode stdout must be empty"
         )
         for agent in [AgentKind.claudeCode, .codex, .antigravity, .workbuddy, .trae, .qoder] {
             try expect(
@@ -654,6 +710,26 @@ enum AgentSelfTest {
         try expect(claudeRes.status == 0, "claude hook exit status must be 0")
         try expect(claudeRes.stdout == "{}", "claude hook stdout mismatch: \(claudeRes.stdout)")
         try expect(claudeRes.elapsed < 0.5, "claude fail-open took too long: \(claudeRes.elapsed)s")
+
+        let zcodeStartRes = try runProcess(
+            executable: binaryPath,
+            arguments: ["--hook", "zcode", "UserPromptSubmit"],
+            stdinText: "{\"session_id\":\"zc-test\"}",
+            environment: ["SCREENSTAY_SOCKET_PATH": missingSocket]
+        )
+        try expect(zcodeStartRes.status == 0, "zcode UserPromptSubmit exit status must be 0")
+        try expect(zcodeStartRes.stdout == "", "zcode UserPromptSubmit stdout must be empty: \(zcodeStartRes.stdout)")
+        try expect(zcodeStartRes.elapsed < 0.5, "zcode UserPromptSubmit fail-open took too long: \(zcodeStartRes.elapsed)s")
+
+        let zcodeFailRes = try runProcess(
+            executable: binaryPath,
+            arguments: ["--hook", "zcode", "PostToolUseFailure"],
+            stdinText: "{\"session_id\":\"zc-test\"}",
+            environment: ["SCREENSTAY_SOCKET_PATH": missingSocket]
+        )
+        try expect(zcodeFailRes.status == 0, "zcode PostToolUseFailure exit status must be 0")
+        try expect(zcodeFailRes.stdout == "", "zcode PostToolUseFailure stdout must be empty: \(zcodeFailRes.stdout)")
+        try expect(zcodeFailRes.elapsed < 0.5, "zcode PostToolUseFailure fail-open took too long: \(zcodeFailRes.elapsed)s")
     }
 
     private static func testAgentMonitorIPCAndLeases(tempRoot: URL, binaryPath: String) throws {
@@ -740,6 +816,41 @@ enum AgentSelfTest {
         try expect(
             waitUntil(timeout: 1.5) { !monitor.state.isActive },
             "SessionEnd should release immediately"
+        )
+
+        // ZCode IPC lifecycle (UserPromptSubmit -> PostToolUseFailure -> Stop)
+        _ = try runProcess(
+            executable: binaryPath,
+            arguments: ["--hook", "zcode", "UserPromptSubmit"],
+            stdinText: "{\"session_id\":\"s-zcode\"}",
+            environment: ["SCREENSTAY_SOCKET_PATH": sockPath]
+        )
+        try expect(
+            waitUntil(timeout: 1.5) {
+                monitor.state.isActive && monitor.state.primaryAgentName == "ZCode"
+            },
+            "ZCode UserPromptSubmit did not activate monitor"
+        )
+        _ = try runProcess(
+            executable: binaryPath,
+            arguments: ["--hook", "zcode", "PostToolUseFailure"],
+            stdinText: "{\"session_id\":\"s-zcode\"}",
+            environment: ["SCREENSTAY_SOCKET_PATH": sockPath]
+        )
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.2))
+        try expect(
+            monitor.state.isActive && monitor.state.primaryAgentName == "ZCode",
+            "ZCode PostToolUseFailure should keep monitor active"
+        )
+        _ = try runProcess(
+            executable: binaryPath,
+            arguments: ["--hook", "zcode", "Stop"],
+            stdinText: "{\"session_id\":\"s-zcode\"}",
+            environment: ["SCREENSTAY_SOCKET_PATH": sockPath]
+        )
+        try expect(
+            waitUntil(timeout: 1.5) { !monitor.state.isActive },
+            "ZCode Stop should release after debounce"
         )
 
         // 3. Multi-agent concurrency

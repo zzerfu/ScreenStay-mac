@@ -44,7 +44,7 @@ private func parsedAgentTarget(after flag: String, in args: [String]) -> AgentTa
 }
 
 if arguments.contains("--version") {
-    print("ScreenStay \(AppVersion.shortVersion)")
+    print("ScreenStay \(AppVersion.shortVersion) (Build \(AppVersion.buildNumber))")
     exit(0)
 }
 

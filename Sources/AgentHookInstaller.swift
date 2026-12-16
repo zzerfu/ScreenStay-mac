@@ -114,6 +114,8 @@ final class AgentHookInstaller {
                 urls.append(intlURL)
             }
             return urls
+        case .zcode:
+            return [homeDirectory.appendingPathComponent(".zcode/cli/config.json")]
         case .doubaoWork:
             return []
         }
@@ -258,6 +260,8 @@ final class AgentHookInstaller {
                 try installClaudeStyle(into: &root, agent: .qoder, events: [
                     "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SessionEnd"
                 ], timeoutSeconds: 5, path: url.path)
+            case .zcode:
+                try installZCodeStyle(into: &root, path: url.path)
             case .doubaoWork:
                 break
             }
@@ -325,6 +329,34 @@ final class AgentHookInstaller {
             if agent == .antigravity {
                 if root.removeValue(forKey: Self.antigravityHookKey) != nil {
                     changed = true
+                }
+            } else if agent == .zcode, var hooks = root["hooks"] as? [String: Any] {
+                if var events = hooks["events"] as? [String: Any] {
+                    var newEvents: [String: Any] = [:]
+                    for (event, value) in events {
+                        guard let entries = value as? [Any] else {
+                            newEvents[event] = value
+                            continue
+                        }
+                        let cleaned = removeScreenStayEntries(from: entries, changed: &changed)
+                        if !cleaned.isEmpty {
+                            newEvents[event] = cleaned
+                        } else if !entries.isEmpty {
+                            changed = true
+                        }
+                    }
+                    events = newEvents
+                    if events.isEmpty {
+                        hooks.removeValue(forKey: "events")
+                    } else {
+                        hooks["events"] = events
+                    }
+                }
+                let remainingOtherKeys = hooks.keys.filter { $0 != "enabled" }
+                if remainingOtherKeys.isEmpty {
+                    root.removeValue(forKey: "hooks")
+                } else {
+                    root["hooks"] = hooks
                 }
             } else if var hooks = root["hooks"] as? [String: Any] {
                 var newHooks: [String: Any] = [:]
@@ -508,6 +540,11 @@ final class AgentHookInstaller {
             return isQoderCNDetected()
                 || isQoderIntlDetected()
                 || dirExists("Library/Application Support/Qoder")
+        case .zcode:
+            return dirExists(".zcode")
+                || dirExists("Library/Application Support/ZCode")
+                || appExists(["ZCode.app"])
+                || binaryExists(["zcode", "zcode-cli"])
         case .doubaoWork:
             return dirExists("Library/Application Support/DoubaoWork")
                 || appExists(["DoubaoWork.app", "豆包工作.app"])
@@ -548,7 +585,7 @@ final class AgentHookInstaller {
             relatives = [".qoder/projects", ".qoder-cn/projects"]
         case .doubaoWork:
             relatives = ["Library/Application Support/DoubaoWork/sdk_storage/log"]
-        case .cursor, .workbuddy:
+        case .cursor, .workbuddy, .zcode:
             return false
         }
 
@@ -579,6 +616,15 @@ final class AgentHookInstaller {
             return containsScreenStayCommand(in: root)
         }
 
+        if agent == .zcode {
+            guard let hooks = root["hooks"] as? [String: Any],
+                  (hooks["enabled"] as? Bool) == true,
+                  let events = hooks["events"] else {
+                return false
+            }
+            return containsScreenStayCommand(in: events)
+        }
+
         return containsScreenStayCommand(in: root)
     }
 
@@ -587,6 +633,10 @@ final class AgentHookInstaller {
         let searchScope: Any
         if agent == .antigravity, let entry = root[Self.antigravityHookKey] {
             searchScope = entry
+        } else if agent == .zcode,
+                  let hooks = root["hooks"] as? [String: Any],
+                  let events = hooks["events"] {
+            searchScope = events
         } else {
             searchScope = root
         }
@@ -732,6 +782,50 @@ final class AgentHookInstaller {
             cleaned.append(group)
             hooks[event] = cleaned
         }
+        root["hooks"] = hooks
+    }
+
+    private func installZCodeStyle(into root: inout [String: Any], path: String) throws {
+        var hooks = try extractHooksDictionary(from: root, path: path)
+        var eventsDict: [String: Any]
+        if let rawEvents = hooks["events"] {
+            guard let dict = rawEvents as? [String: Any] else {
+                throw AgentInstallerError.unsupportedStructure(
+                    path: path,
+                    detail: "\"hooks.events\" 字段不是对象，已跳过以避免覆盖"
+                )
+            }
+            eventsDict = dict
+        } else {
+            eventsDict = [:]
+        }
+
+        let targetEvents = [
+            "UserPromptSubmit",
+            "PostToolUse",
+            "PostToolUseFailure",
+            "PermissionRequest",
+            "Stop"
+        ]
+        for event in targetEvents {
+            let existing = try extractEventArray(from: eventsDict, event: event, path: path)
+            var dummy = false
+            var cleaned = removeScreenStayEntries(from: existing, changed: &dummy)
+            let group: [String: Any] = [
+                "hooks": [
+                    [
+                        "type": "command",
+                        "command": commandString(agent: .zcode, event: event),
+                        "timeoutMs": 5000
+                    ]
+                ]
+            ]
+            cleaned.append(group)
+            eventsDict[event] = cleaned
+        }
+
+        hooks["enabled"] = true
+        hooks["events"] = eventsDict
         root["hooks"] = hooks
     }
 

@@ -52,7 +52,7 @@ ScreenStay 默认运行在**严格模式**：媒体方面只识别 macOS 右上�
 
 ### AI Agent 任务防熄屏
 
-- **覆盖 9 大主流 Agent**：原生支持 **Claude / Claude Code、Codex / ChatGPT、Antigravity、Cursor、DeepSeek Harness、WorkBuddy、Trae / Trae CN、Qoder / Qoder CN、豆包工作**。
+- **覆盖 10 大主流 Agent**：原生支持 **Claude / Claude Code、Codex / ChatGPT、Antigravity、Cursor、DeepSeek Harness、WorkBuddy、Trae / Trae CN、Qoder / Qoder CN、ZCode、豆包工作**。
 - **两种电源策略可选**：默认在任务运行期间保持屏幕常亮，也可切换为「仅防系统休眠（允许屏幕熄灭）」，任务结束后自动交还系统。
 - **防卡死三重兜底**：支持正常结束防抖释放、父进程 PID 存活探查自动回收，以及等待确认宽限与硬 TTL 超时释放。
 
@@ -132,7 +132,7 @@ ScreenStay 默认运行在**严格模式**：媒体方面只识别 macOS 右上�
 
 ## AI Agent 任务检测
 
-ScreenStay 以**零侵入、零敏感权限**方式支持以下 9 个主流 AI Agent：
+ScreenStay 以**零侵入、零敏感权限**方式支持以下 10 个主流 AI Agent：
 
 | Agent | 主力接入方式（Hook） | 补充会话目录监听 |
 | --- | --- | --- |
@@ -144,6 +144,7 @@ ScreenStay 以**零侵入、零敏感权限**方式支持以下 9 个主流 AI A
 | WorkBuddy | `~/.workbuddy/settings.json` | — |
 | Trae / Trae CN | `~/.trae/hooks.json`、`~/.trae-cn/hooks.json`（需在 Trae 设置开启全局 Hooks） | `~/Library/Application Support/Trae*/logs/`（默认零配置） |
 | Qoder / Qoder CN | `~/.qoder/settings.json`、`~/.qoder-cn/settings.json` | `~/.qoder/projects/`、`~/.qoder-cn/projects/` |
+| ZCode | `~/.zcode/cli/config.json` | — |
 | 豆包工作（DoubaoWork） | —（纯零配置） | `~/Library/Application Support/DoubaoWork/sdk_storage/log/saman_frontend_*.log`（默认零配置） |
 
 ### 机制与可靠性保护
@@ -210,7 +211,7 @@ pmset -g assertions | grep ScreenStay
 # 观察 10 秒检测状态（媒体 + Agent）与电源断言
 /Applications/ScreenStay.app/Contents/MacOS/ScreenStay --diagnose 10
 
-# 查看 9 个 Agent 的接入与日志监听状态
+# 查看 10 个 Agent 的接入与日志监听状态
 /Applications/ScreenStay.app/Contents/MacOS/ScreenStay --agents
 
 # 一键接入 / 移除已检测到 Agent 的 Hook（不传 --home 默认操作当前用户目录）

@@ -504,7 +504,7 @@ final class AgentSessionWatcher {
             return classifyDeepSeekRecord(record)
         case .antigravity:
             return classifyAntigravityRecord(record)
-        case .cursor, .workbuddy, .trae, .doubaoWork:
+        case .cursor, .workbuddy, .trae, .doubaoWork, .zcode:
             return nil
         }
     }

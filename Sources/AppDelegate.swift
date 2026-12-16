@@ -797,6 +797,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "ScreenStay",
             .applicationVersion: version,
+            .version: AppVersion.buildNumber,
             .credits: credits
         ])
     }

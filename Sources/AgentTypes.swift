@@ -11,6 +11,16 @@ enum AppVersion {
         }
         return "unknown"
     }
+
+    static var buildNumber: String {
+        if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
+            let trimmed = build.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return "unknown"
+    }
 }
 
 /// Supported AI coding agents whose task execution keeps the screen awake.
@@ -23,6 +33,7 @@ enum AgentKind: String, CaseIterable, Codable, Hashable {
     case workbuddy = "workbuddy"
     case trae = "trae"
     case qoder = "qoder"
+    case zcode = "zcode"
     case doubaoWork = "doubao-work"
 
     var displayName: String {
@@ -43,6 +54,8 @@ enum AgentKind: String, CaseIterable, Codable, Hashable {
             return "Trae / Trae CN"
         case .qoder:
             return "Qoder / Qoder CN"
+        case .zcode:
+            return "ZCode"
         case .doubaoWork:
             return "豆包工作"
         }
@@ -94,6 +107,8 @@ enum AgentKind: String, CaseIterable, Codable, Hashable {
             return .trae
         case "qoder", "qoder-cn", "qodercn", "qoder-cli", "qodercli", "qoder-ide":
             return .qoder
+        case "zcode", "zcode-cli", "zcodecli":
+            return .zcode
         case "doubao-work", "doubaowork", "doubao", "豆包工作", "豆包":
             return .doubaoWork
         default:
