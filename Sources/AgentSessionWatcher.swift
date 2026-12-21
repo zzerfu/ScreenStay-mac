@@ -14,6 +14,11 @@ struct DoubaoLogEvent: Equatable {
     let timestamp: Date?
 }
 
+struct GeminiLogEvent: Equatable {
+    let phase: AgentEventPhase
+    let timestamp: Date?
+}
+
 /// Secondary, zero-configuration signal channel that watches local agent
 /// session directories via FSEvents and inspects only structural tail state.
 ///
@@ -41,6 +46,12 @@ final class AgentSessionWatcher {
     private var doubaoVnodeWatchers: [String: DispatchSourceFileSystemObject] = [:]
     private var terminatedDoubaoTasks: [String: Date] = [:]
     private static let maxDoubaoVnodeWatchers = 4
+    private var geminiLogOffsets: [String: UInt64] = [:]
+    private var seededGeminiRoots: Set<String> = []
+    private var geminiVnodeWatchers: [String: DispatchSourceFileSystemObject] = [:]
+    private var geminiLocalTaskActive = false
+    private static let maxGeminiVnodeWatchers = 4
+    private static let geminiSessionId = "log:gemini-local"
     private var running = false
 
     var onEvent: ((AgentHookPacket) -> Void)?
@@ -89,12 +100,16 @@ final class AgentSessionWatcher {
             tearDownStreamLocked()
             tearDownTraeVnodeWatchersLocked()
             tearDownDoubaoVnodeWatchersLocked()
+            tearDownGeminiVnodeWatchersLocked()
             watchedRootsSnapshot = []
             traeLogOffsets.removeAll()
             seededTraeRoots.removeAll()
             doubaoLogOffsets.removeAll()
             seededDoubaoRoots.removeAll()
             terminatedDoubaoTasks.removeAll()
+            geminiLogOffsets.removeAll()
+            seededGeminiRoots.removeAll()
+            geminiLocalTaskActive = false
             watchedAgentsLock.lock()
             watchedAgentsStorage = []
             watchedAgentsLock.unlock()
@@ -175,6 +190,10 @@ final class AgentSessionWatcher {
                 rootPath: homeDirectory.appendingPathComponent(".gemini/antigravity-ide/brain").path
             ),
             WatchTarget(
+                agent: .gemini,
+                rootPath: homeDirectory.appendingPathComponent("Library/Caches/com.google.GeminiMacOS/Logs").path
+            ),
+            WatchTarget(
                 agent: .trae,
                 rootPath: homeDirectory.appendingPathComponent("Library/Application Support/Trae CN/logs").path
             ),
@@ -215,6 +234,7 @@ final class AgentSessionWatcher {
         var activeAgents = Set<AgentKind>()
         var newlySeededTraeRoots: [String] = []
         var newlySeededDoubaoRoots: [String] = []
+        var newlySeededGeminiRoots: [String] = []
 
         for target in candidateTargets {
             var isDir: ObjCBool = false
@@ -244,6 +264,15 @@ final class AgentSessionWatcher {
                         syncDoubaoVnodeWatchersLocked(forRoot: resolved, processNewFiles: false)
                     } else {
                         syncDoubaoVnodeWatchersLocked(forRoot: resolved, processNewFiles: true)
+                    }
+                } else if target.agent == .gemini {
+                    if !seededGeminiRoots.contains(resolved) {
+                        seedGeminiLogFilesLocked(at: resolved)
+                        seededGeminiRoots.insert(resolved)
+                        newlySeededGeminiRoots.append(resolved)
+                        syncGeminiVnodeWatchersLocked(forRoot: resolved, processNewFiles: false)
+                    } else {
+                        syncGeminiVnodeWatchersLocked(forRoot: resolved, processNewFiles: true)
                     }
                 }
             }
@@ -305,6 +334,9 @@ final class AgentSessionWatcher {
             if isRealUserHome, !newlySeededDoubaoRoots.isEmpty, shouldSkipAgent?(.doubaoWork) != true {
                 catchUpRecentDoubaoSessionsLocked(forRoots: newlySeededDoubaoRoots)
             }
+            if isRealUserHome, !newlySeededGeminiRoots.isEmpty, shouldSkipAgent?(.gemini) != true {
+                catchUpRecentGeminiSessionsLocked(forRoots: newlySeededGeminiRoots)
+            }
         } else {
             FSEventStreamInvalidate(created)
             FSEventStreamRelease(created)
@@ -363,6 +395,20 @@ final class AgentSessionWatcher {
                ext == "log" {
                 attachDoubaoVnodeWatcherLocked(path: standardizedPath, rootPath: resolvedRoot)
                 handleDoubaoFrontendLogEvent(url: url, standardizedPath: standardizedPath, rootPath: resolvedRoot)
+            }
+            return
+        }
+
+        if target.agent == .gemini {
+            let resolvedRoot = URL(fileURLWithPath: target.rootPath)
+                .resolvingSymlinksInPath()
+                .standardizedFileURL
+                .path
+            if url.deletingLastPathComponent().path == resolvedRoot,
+               filename.hasPrefix("diagnostic"),
+               ext == "log" {
+                attachGeminiVnodeWatcherLocked(path: standardizedPath, rootPath: resolvedRoot)
+                handleGeminiDiagnosticLogEvent(url: url, standardizedPath: standardizedPath, rootPath: resolvedRoot)
             }
             return
         }
@@ -504,7 +550,7 @@ final class AgentSessionWatcher {
             return classifyDeepSeekRecord(record)
         case .antigravity:
             return classifyAntigravityRecord(record)
-        case .cursor, .workbuddy, .trae, .doubaoWork, .zcode:
+        case .cursor, .workbuddy, .trae, .gemini, .doubaoWork, .zcode:
             return nil
         }
     }
@@ -1649,6 +1695,335 @@ final class AgentSessionWatcher {
             }
         }
         return parsed
+    }
+
+    // MARK: - Gemini Desktop diagnostic log monitoring
+
+    private static let geminiLocalToolMarkers: [String] = [
+        "[RemoteControl] Received tool call",
+        "[ClientTools] handleRobinOpRequest",
+        "[ClientTools] Executing function call",
+        "[ClientTools] Sending RobinOpResult",
+        "[RemoteControl] Sent tool result"
+    ]
+
+    private static let geminiStopMarkers: [String] = [
+        "[RemoteControl] Session complete, closing stream",
+        "[RemoteControl/proactiveStream] Session ended, no reconnection needed",
+        "[RemoteControl] Explicitly stopping session",
+        "[RemoteControl/proactiveStream] Session cancelled or superseded",
+        "isMessageTreeCompleted=true",
+        "ClientGenerateResponseStream.endOfData",
+        "[Stream] ProcessQuery complete"
+    ]
+
+    private static let geminiFractionalDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone.current
+        formatter.dateFormat = "yyyyMMdd-HHmmss.SSS"
+        return formatter
+    }()
+
+    private static let geminiBasicDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone.current
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return formatter
+    }()
+
+    private func enumerateGeminiDiagnosticLogPaths(underRoot rootPath: String) -> [String] {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(atPath: rootPath) else {
+            return []
+        }
+
+        var discovered: [String] = []
+        var seen = Set<String>()
+        for entry in entries where entry.hasPrefix("diagnostic") && entry.hasSuffix(".log") {
+            let candidatePath = (rootPath as NSString).appendingPathComponent(entry)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: candidatePath, isDirectory: &isDir), !isDir.boolValue else {
+                continue
+            }
+            let standardized = URL(fileURLWithPath: candidatePath)
+                .resolvingSymlinksInPath()
+                .standardizedFileURL
+                .path
+            if seen.insert(standardized).inserted {
+                discovered.append(standardized)
+            }
+        }
+        return discovered
+    }
+
+    private func seedGeminiLogFilesLocked(at resolvedRoot: String) {
+        for logPath in enumerateGeminiDiagnosticLogPaths(underRoot: resolvedRoot) where geminiLogOffsets[logPath] == nil {
+            geminiLogOffsets[logPath] = fileSize(atPath: logPath) ?? 0
+        }
+    }
+
+    private func tearDownGeminiVnodeWatchersLocked() {
+        for source in geminiVnodeWatchers.values {
+            source.cancel()
+        }
+        geminiVnodeWatchers.removeAll()
+    }
+
+    private func attachGeminiVnodeWatcherLocked(path standardizedPath: String, rootPath: String) {
+        guard running, geminiVnodeWatchers[standardizedPath] == nil else { return }
+
+        if geminiVnodeWatchers.count >= Self.maxGeminiVnodeWatchers {
+            let oldestPath = geminiVnodeWatchers.keys.min { lhs, rhs in
+                let lhsDate = fileModificationDate(atPath: lhs) ?? .distantPast
+                let rhsDate = fileModificationDate(atPath: rhs) ?? .distantPast
+                return lhsDate < rhsDate
+            }
+            if let oldestPath {
+                geminiVnodeWatchers.removeValue(forKey: oldestPath)?.cancel()
+            }
+        }
+
+        let fd = Darwin.open(standardizedPath, O_EVTONLY)
+        guard fd >= 0 else { return }
+
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .extend, .delete, .rename, .revoke],
+            queue: queue
+        )
+        source.setEventHandler { [weak self] in
+            guard let self, self.running, let activeSource = self.geminiVnodeWatchers[standardizedPath] else {
+                return
+            }
+            let flags = activeSource.data
+            if flags.contains(.delete) || flags.contains(.rename) || flags.contains(.revoke) {
+                self.geminiVnodeWatchers.removeValue(forKey: standardizedPath)?.cancel()
+                if FileManager.default.fileExists(atPath: standardizedPath) {
+                    self.attachGeminiVnodeWatcherLocked(path: standardizedPath, rootPath: rootPath)
+                    if self.shouldSkipAgent?(.gemini) != true {
+                        self.handleGeminiDiagnosticLogEvent(
+                            url: URL(fileURLWithPath: standardizedPath),
+                            standardizedPath: standardizedPath,
+                            rootPath: rootPath
+                        )
+                    }
+                } else {
+                    self.geminiLogOffsets.removeValue(forKey: standardizedPath)
+                }
+            } else {
+                guard self.shouldSkipAgent?(.gemini) != true else { return }
+                self.handleGeminiDiagnosticLogEvent(
+                    url: URL(fileURLWithPath: standardizedPath),
+                    standardizedPath: standardizedPath,
+                    rootPath: rootPath
+                )
+            }
+        }
+        source.setCancelHandler {
+            Darwin.close(fd)
+        }
+        geminiVnodeWatchers[standardizedPath] = source
+        source.resume()
+    }
+
+    private func syncGeminiVnodeWatchersLocked(forRoot resolvedRoot: String, processNewFiles: Bool) {
+        let logPaths = enumerateGeminiDiagnosticLogPaths(underRoot: resolvedRoot)
+        guard !logPaths.isEmpty else { return }
+
+        let newestPaths = logPaths.sorted { lhs, rhs in
+            let lhsDate = fileModificationDate(atPath: lhs) ?? .distantPast
+            let rhsDate = fileModificationDate(atPath: rhs) ?? .distantPast
+            if lhsDate != rhsDate {
+                return lhsDate > rhsDate
+            }
+            return lhs < rhs
+        }.prefix(Self.maxGeminiVnodeWatchers)
+
+        for logPath in newestPaths {
+            attachGeminiVnodeWatcherLocked(path: logPath, rootPath: resolvedRoot)
+            if processNewFiles,
+               geminiLogOffsets[logPath] == nil,
+               shouldSkipAgent?(.gemini) != true {
+                handleGeminiDiagnosticLogEvent(
+                    url: URL(fileURLWithPath: logPath),
+                    standardizedPath: logPath,
+                    rootPath: resolvedRoot
+                )
+            }
+        }
+    }
+
+    private func catchUpRecentGeminiSessionsLocked(forRoots roots: [String]) {
+        let now = Date()
+        let lookbackWindow: TimeInterval = 1200
+        let maxCatchUpTailBytes = 256 * 1024
+
+        let ownerPID = runningGeminiDesktopPID()
+        guard ownerPID > 1 else { return }
+
+        let fm = FileManager.default
+        for root in roots {
+            var recentFiles: [(path: String, mtime: Date)] = []
+            for logPath in enumerateGeminiDiagnosticLogPaths(underRoot: root) {
+                guard let attrs = try? fm.attributesOfItem(atPath: logPath),
+                      let mtime = attrs[.modificationDate] as? Date,
+                      now.timeIntervalSince(mtime) <= lookbackWindow else {
+                    continue
+                }
+                recentFiles.append((path: logPath, mtime: mtime))
+            }
+
+            recentFiles.sort {
+                if $0.mtime != $1.mtime {
+                    return $0.mtime < $1.mtime
+                }
+                return $0.path < $1.path
+            }
+
+            var localActive = false
+            var lastActiveEvent: GeminiLogEvent?
+            for file in recentFiles {
+                let url = URL(fileURLWithPath: file.path)
+                guard let tailData = readTail(of: url, maxBytes: maxCatchUpTailBytes), !tailData.isEmpty else {
+                    continue
+                }
+                guard let decoded = String(data: tailData, encoding: .utf8) ?? Self.decodeUTF8FromPartialTail(tailData) else {
+                    continue
+                }
+                let text: String
+                if (fileSize(atPath: file.path) ?? 0) > UInt64(maxCatchUpTailBytes),
+                   let firstNewline = decoded.firstIndex(of: "\n") {
+                    text = String(decoded[decoded.index(after: firstNewline)...])
+                } else {
+                    text = decoded
+                }
+
+                for event in Self.parseGeminiDiagnosticLogChunk(text) {
+                    switch event.phase {
+                    case .start, .heartbeat:
+                        localActive = true
+                        lastActiveEvent = event
+                    case .stop, .sessionEnd:
+                        localActive = false
+                        lastActiveEvent = nil
+                    case .waiting:
+                        break
+                    }
+                }
+            }
+
+            if localActive, let event = lastActiveEvent {
+                if let ts = event.timestamp, now.timeIntervalSince(ts) > lookbackWindow {
+                    continue
+                }
+                geminiLocalTaskActive = true
+                emit(agent: .gemini, phase: .start, sessionId: Self.geminiSessionId, ownerPID: ownerPID)
+            }
+        }
+    }
+
+    private func handleGeminiDiagnosticLogEvent(url: URL, standardizedPath: String, rootPath: String) {
+        guard let text = readIncrementalLogText(
+            url: url,
+            standardizedPath: standardizedPath,
+            offsets: &geminiLogOffsets
+        ) else {
+            return
+        }
+
+        let events = Self.parseGeminiDiagnosticLogChunk(text)
+        guard !events.isEmpty else { return }
+
+        let ownerPID = runningGeminiDesktopPID()
+        var lastEmittedPhase: AgentEventPhase?
+        for event in events {
+            let effectivePhase: AgentEventPhase
+            switch event.phase {
+            case .start, .heartbeat:
+                if !geminiLocalTaskActive {
+                    geminiLocalTaskActive = true
+                    effectivePhase = .start
+                } else {
+                    effectivePhase = .heartbeat
+                }
+            case .stop, .sessionEnd:
+                // Only emit stop when a local tool task was active so pure cloud chat is ignored.
+                guard geminiLocalTaskActive else {
+                    continue
+                }
+                geminiLocalTaskActive = false
+                effectivePhase = .stop
+            case .waiting:
+                guard geminiLocalTaskActive else {
+                    continue
+                }
+                effectivePhase = .waiting
+            }
+
+            if lastEmittedPhase == effectivePhase {
+                continue
+            }
+            lastEmittedPhase = effectivePhase
+            emit(agent: .gemini, phase: effectivePhase, sessionId: Self.geminiSessionId, ownerPID: ownerPID)
+        }
+    }
+
+    private func runningGeminiDesktopPID() -> Int32 {
+        guard isRealUserHome else { return 0 }
+        let runningApps = NSWorkspace.shared.runningApplications
+        if let app = runningApps.first(where: {
+            $0.bundleIdentifier?.lowercased() == "com.google.geminimacos"
+                && !$0.isTerminated
+                && $0.processIdentifier > 1
+        }) {
+            return app.processIdentifier
+        }
+        if let app = runningApps.first(where: {
+            ($0.localizedName ?? "").lowercased() == "gemini"
+                && !$0.isTerminated
+                && $0.processIdentifier > 1
+        }) {
+            return app.processIdentifier
+        }
+        return 0
+    }
+
+    static func parseGeminiDiagnosticLogChunk(_ text: String) -> [GeminiLogEvent] {
+        var events: [GeminiLogEvent] = []
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            if let event = parseGeminiDiagnosticLogLine(String(rawLine)) {
+                events.append(event)
+            }
+        }
+        return events
+    }
+
+    static func parseGeminiDiagnosticLogLine(_ line: String) -> GeminiLogEvent? {
+        if geminiLocalToolMarkers.contains(where: { line.contains($0) }) {
+            return GeminiLogEvent(
+                phase: .heartbeat,
+                timestamp: parseGeminiTimestamp(from: line)
+            )
+        }
+        if geminiStopMarkers.contains(where: { line.contains($0) }) {
+            return GeminiLogEvent(
+                phase: .stop,
+                timestamp: parseGeminiTimestamp(from: line)
+            )
+        }
+        return nil
+    }
+
+    private static func parseGeminiTimestamp(from line: String) -> Date? {
+        guard let spaceIdx = line.firstIndex(of: " ") else { return nil }
+        let prefix = String(line[..<spaceIdx])
+        guard prefix.count >= 15 else { return nil }
+        timestampFormatterLock.lock()
+        defer { timestampFormatterLock.unlock() }
+        return geminiFractionalDateFormatter.date(from: prefix)
+            ?? geminiBasicDateFormatter.date(from: prefix)
     }
 
     private static func parseLogTimestamp(from line: String) -> Date? {

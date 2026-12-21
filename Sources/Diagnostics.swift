@@ -153,7 +153,7 @@ enum AgentSelfTest {
         defer { try? fm.removeItem(at: tempRoot) }
 
         let tests: [(String, () throws -> Void)] = [
-            ("Hook installer (9 hook agents + Claude Desktop + DoubaoWork)", {
+            ("Hook installer (9 hook agents + Claude Desktop + Gemini + DoubaoWork)", {
                 try testHookInstaller(tempRoot: tempRoot, binaryPath: binaryPath)
             }),
             ("Hook CLI stdout & fail-open latency", {
@@ -617,6 +617,23 @@ enum AgentSelfTest {
         try expect(claude3pInstaller.isAgentDetected(.claudeCode), "Claude-3p Desktop should be detected")
         try expect(claude3pInstaller.hasSessionLogRoot(.claudeCode), "Claude-3p local-agent-mode-sessions should be detected")
 
+        // Gemini Desktop zero-config detection & no-op hook install/uninstall safety
+        let geminiHome = tempRoot.appendingPathComponent("home-gemini")
+        try fm.createDirectory(
+            at: geminiHome.appendingPathComponent("Library/Caches/com.google.GeminiMacOS/Logs"),
+            withIntermediateDirectories: true
+        )
+        let geminiInstaller = AgentHookInstaller(homeDirectory: geminiHome, executablePath: binaryPath)
+        try expect(geminiInstaller.isAgentDetected(.gemini), "Gemini Desktop should be detected")
+        try expect(geminiInstaller.hasSessionLogRoot(.gemini), "Gemini Desktop Logs directory should be detected")
+        let geminiStatus = geminiInstaller.status(for: .gemini)
+        try expect(!geminiStatus.hookInstalled && !geminiStatus.hookNeedsRepair, "Gemini should not report hook installed/repair")
+        try expect(geminiStatus.modeDescription == "日志监听中（零配置）", "Gemini status mismatch: \(geminiStatus.modeDescription)")
+        let geminiInstallAll = geminiInstaller.installAllDetected()
+        try expect(geminiInstallAll.errors.isEmpty, "installAllDetected must succeed cleanly with Gemini present")
+        try expect(!geminiInstallAll.installed.contains(where: { $0.agent == .gemini }), "installAllDetected must skip Gemini")
+        try expect(try !geminiInstaller.uninstall(agent: .gemini), "uninstall(gemini) must return false")
+
         // DoubaoWork zero-config detection & no-op hook install/uninstall safety
         let doubaoHome = tempRoot.appendingPathComponent("home-doubao")
         try fm.createDirectory(
@@ -651,15 +668,25 @@ enum AgentSelfTest {
         try expect(try qoderCNInstaller.uninstall(agent: .qoder), "Qoder CN uninstall should return true")
         try expect(!qoderCNInstaller.status(for: .qoder).hookInstalled, "Qoder CN should be uninstalled cleanly")
 
-        // Menu ordering invariant: Qoder & ZCode above 豆包工作, ZCode immediately above 豆包工作, and pure-Chinese names at the bottom
+        // Menu ordering invariant: overseas (with Gemini directly below Antigravity) -> domestic -> pure-Chinese at the bottom
         let allCases = AgentKind.allCases
-        if let qoderIndex = allCases.firstIndex(of: .qoder),
-           let zcodeIndex = allCases.firstIndex(of: .zcode),
-           let doubaoIndex = allCases.firstIndex(of: .doubaoWork) {
-            try expect(qoderIndex < doubaoIndex, "Qoder must appear above 豆包工作")
-            try expect(zcodeIndex + 1 == doubaoIndex, "ZCode must appear immediately above 豆包工作")
-        } else {
-            try expect(false, "AgentKind.allCases missing .qoder, .zcode, or .doubaoWork")
+        let expectedOrder: [AgentKind] = [
+            .claudeCode,
+            .codex,
+            .antigravity,
+            .gemini,
+            .cursor,
+            .deepseekHarness,
+            .workbuddy,
+            .trae,
+            .qoder,
+            .zcode,
+            .doubaoWork
+        ]
+        try expect(allCases == expectedOrder, "AgentKind.allCases order mismatch: \(allCases.map(\.cliName))")
+        if let antigravityIndex = allCases.firstIndex(of: .antigravity),
+           let geminiIndex = allCases.firstIndex(of: .gemini) {
+            try expect(antigravityIndex + 1 == geminiIndex, "Gemini must appear immediately below Antigravity")
         }
         var seenPureChinese = false
         for agent in allCases {
@@ -1395,6 +1422,93 @@ enum AgentSelfTest {
             ) == nil,
             "DoubaoWork fws_guard noise must be ignored"
         )
+
+        // Gemini Desktop diagnostic log parser (local tool events only; cloud chat markers never heartbeat)
+        try expect(
+            AgentSessionWatcher.parseGeminiDiagnosticLogLine(
+                "20261220-143500.123 [RemoteControl] Starting remote tool session"
+            ) == nil,
+            "Gemini Starting remote tool session must be ignored"
+        )
+        try expect(
+            AgentSessionWatcher.parseGeminiDiagnosticLogLine(
+                "20261220-143501.456 [App] Activity assertion updated: preventSleep=false"
+            ) == nil,
+            "Gemini activity assertion log must be ignored"
+        )
+        let geminiToolStart = AgentSessionWatcher.parseGeminiDiagnosticLogLine(
+            "20261221-152418.054 [RemoteControl] Received tool call: list_dir"
+        )
+        try expect(
+            geminiToolStart?.phase == .heartbeat && geminiToolStart?.timestamp != nil,
+            "Gemini Received tool call must parse as heartbeat with timestamp"
+        )
+        try expect(
+            AgentSessionWatcher.parseGeminiDiagnosticLogLine(
+                "20261221-152418.060 [ClientTools] handleRobinOpRequest id=1"
+            )?.phase == .heartbeat,
+            "Gemini handleRobinOpRequest must parse as heartbeat"
+        )
+        try expect(
+            AgentSessionWatcher.parseGeminiDiagnosticLogLine(
+                "20261221-152418.070 [ClientTools] Executing function call (view_file)"
+            )?.phase == .heartbeat,
+            "Gemini Executing function call must parse as heartbeat"
+        )
+        try expect(
+            AgentSessionWatcher.parseGeminiDiagnosticLogLine(
+                "20261221-152418.080 [ClientTools] Sending RobinOpResult id=1"
+            )?.phase == .heartbeat,
+            "Gemini Sending RobinOpResult must parse as heartbeat"
+        )
+        try expect(
+            AgentSessionWatcher.parseGeminiDiagnosticLogLine(
+                "20261221-152418.090 [RemoteControl] Sent tool result"
+            )?.phase == .heartbeat,
+            "Gemini Sent tool result must parse as heartbeat"
+        )
+        try expect(
+            AgentSessionWatcher.parseGeminiDiagnosticLogLine(
+                "20261221-152813.000 [RemoteControl] Session complete, closing stream"
+            )?.phase == .stop,
+            "Gemini Session complete must parse as stop"
+        )
+        try expect(
+            AgentSessionWatcher.parseGeminiDiagnosticLogLine(
+                "20261221-152813.100 [RemoteControl/proactiveStream] Session ended, no reconnection needed"
+            )?.phase == .stop,
+            "Gemini Session ended must parse as stop"
+        )
+        try expect(
+            AgentSessionWatcher.parseGeminiDiagnosticLogLine(
+                "20261221-160445.000 [RemoteControl] Explicitly stopping session for key: c_1"
+            )?.phase == .stop,
+            "Gemini Explicitly stopping session must parse as stop"
+        )
+        try expect(
+            AgentSessionWatcher.parseGeminiDiagnosticLogLine(
+                "20261221-160445.010 [RemoteControl/proactiveStream] Session cancelled or superseded"
+            )?.phase == .stop,
+            "Gemini Session cancelled must parse as stop"
+        )
+        try expect(
+            AgentSessionWatcher.parseGeminiDiagnosticLogLine(
+                "20261221-152817.000 [Stream] isMessageTreeCompleted=true"
+            )?.phase == .stop,
+            "Gemini isMessageTreeCompleted=true must parse as stop"
+        )
+        try expect(
+            AgentSessionWatcher.parseGeminiDiagnosticLogLine(
+                "20261221-152817.500 ClientGenerateResponseStream.endOfData"
+            )?.phase == .stop,
+            "Gemini ClientGenerateResponseStream.endOfData must parse as stop"
+        )
+        try expect(
+            AgentSessionWatcher.parseGeminiDiagnosticLogLine(
+                "20261221-152818.000 [Stream] ProcessQuery complete"
+            )?.phase == .stop,
+            "Gemini ProcessQuery complete must parse as stop"
+        )
     }
 
     private static func testCoordinatorArbitration() throws {
@@ -1518,6 +1632,27 @@ enum AgentSelfTest {
             "CJK media source must fall back to ASCII assertionReason: \(cjkMediaDecision.assertionReason)"
         )
 
+        let geminiState = AgentMonitorState(activeSessions: [
+            AgentSessionInfo(agent: .gemini, sessionId: "log:gemini-local", ownerPID: 0, source: .sessionLog, startedAt: now, lastActivityAt: now, expiresAt: now.addingTimeInterval(60), isWaitingForUser: false, pendingStopAt: nil)
+        ])
+        let geminiDecision = KeepAwakeCoordinator.evaluate(
+            enabled: true,
+            nowPlayingOnly: true,
+            isNowPlayingAvailable: true,
+            mediaState: MediaState(),
+            agentDetectionEnabled: true,
+            agentPowerPolicy: .displayAndSystem,
+            agentState: geminiState,
+            powerMode: .displayAndSystem,
+            powerError: nil
+        )
+        try expect(
+            geminiDecision.menuTitle.contains("Gemini")
+                && isASCII(geminiDecision.assertionReason)
+                && geminiDecision.assertionReason.contains("Gemini"),
+            "Gemini menuTitle/assertionReason mismatch: title=\(geminiDecision.menuTitle) reason=\(geminiDecision.assertionReason)"
+        )
+
         let doubaoState = AgentMonitorState(activeSessions: [
             AgentSessionInfo(agent: .doubaoWork, sessionId: "log:t1", ownerPID: 0, source: .sessionLog, startedAt: now, lastActivityAt: now, expiresAt: now.addingTimeInterval(60), isWaitingForUser: false, pendingStopAt: nil)
         ])
@@ -1578,6 +1713,14 @@ enum AgentSelfTest {
         let claudeDesktopDir = fsHome.appendingPathComponent("Library/Application Support/Claude-3p/local-agent-mode-sessions/acct/org/sess1")
         try FileManager.default.createDirectory(at: claudeDesktopDir, withIntermediateDirectories: true)
 
+        let geminiLogDir = fsHome.appendingPathComponent("Library/Caches/com.google.GeminiMacOS/Logs")
+        try FileManager.default.createDirectory(at: geminiLogDir, withIntermediateDirectories: true)
+        let geminiLogFile = geminiLogDir.appendingPathComponent("diagnostic20261221-test.log")
+        try Data("""
+        20261221-150000.000 [RemoteControl] Received tool call: list_dir
+
+        """.utf8).write(to: geminiLogFile)
+
         let doubaoLogDir = fsHome.appendingPathComponent("Library/Application Support/DoubaoWork/sdk_storage/log")
         try FileManager.default.createDirectory(at: doubaoLogDir, withIntermediateDirectories: true)
         let doubaoLogFile = doubaoLogDir.appendingPathComponent("saman_frontend_2026.1206.1.log")
@@ -1598,8 +1741,9 @@ enum AgentSelfTest {
         try expect(monitor.watchedAgents.contains(.deepseekHarness), "FSEvents watcher should detect .dsh/sessions")
         try expect(monitor.watchedAgents.contains(.trae), "FSEvents watcher should detect Trae CN logs")
         try expect(monitor.watchedAgents.contains(.claudeCode), "FSEvents watcher should detect Claude Desktop sessions")
+        try expect(monitor.watchedAgents.contains(.gemini), "FSEvents watcher should detect Gemini Desktop logs")
         try expect(monitor.watchedAgents.contains(.doubaoWork), "FSEvents watcher should detect DoubaoWork logs")
-        try expect(!monitor.state.isActive, "pre-existing Trae/DoubaoWork log lines before EOF seed must not activate keep-awake")
+        try expect(!monitor.state.isActive, "pre-existing Trae/Gemini/DoubaoWork log lines before EOF seed must not activate keep-awake")
 
         let logFile = dshDir.appendingPathComponent("session.jsonl")
         try Data("{\"type\":\"turn/start\"}\n".utf8).write(to: logFile)
@@ -1695,6 +1839,33 @@ enum AgentSelfTest {
         try expect(
             waitUntil(timeout: 6.0) { !monitor.state.isActive },
             "FSEvents watcher did not release on Claude Desktop audit.jsonl completed"
+        )
+
+        // Gemini Desktop diagnostic*.log: cloud-only lines ignored, local tool call activates, completion releases
+        let geminiHandle = try FileHandle(forWritingTo: geminiLogFile)
+        defer { try? geminiHandle.close() }
+        try geminiHandle.seekToEnd()
+        try geminiHandle.write(contentsOf: Data("""
+        20261221-160000.000 [RemoteControl] Starting remote tool session
+        20261221-160001.000 [Stream] isMessageTreeCompleted=true
+        20261221-160001.100 ClientGenerateResponseStream.endOfData
+
+        """.utf8))
+        Thread.sleep(forTimeInterval: 0.4)
+        try expect(!monitor.state.isActive, "Gemini cloud-only chat lines must not trigger keep-awake")
+
+        try geminiHandle.write(contentsOf: Data("20261221-160100.000 [RemoteControl] Received tool call: view_file\n".utf8))
+        try expect(
+            waitUntil(timeout: 4.0) {
+                monitor.state.isActive && monitor.state.primaryAgentName == "Gemini"
+            },
+            "FSEvents/vnode watcher did not pick up Gemini local tool call"
+        )
+
+        try geminiHandle.write(contentsOf: Data("20261221-160110.000 [RemoteControl] Session complete, closing stream\n".utf8))
+        try expect(
+            waitUntil(timeout: 6.0) { !monitor.state.isActive },
+            "Gemini Session complete must release keep-awake"
         )
 
         // DoubaoWork saman_frontend_*.log live trigger, heartbeat, stop & late-event suppression

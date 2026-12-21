@@ -28,6 +28,7 @@ enum AgentKind: String, CaseIterable, Codable, Hashable {
     case claudeCode = "claude-code"
     case codex = "codex"
     case antigravity = "antigravity"
+    case gemini = "gemini"
     case cursor = "cursor"
     case deepseekHarness = "deepseek-harness"
     case workbuddy = "workbuddy"
@@ -44,6 +45,8 @@ enum AgentKind: String, CaseIterable, Codable, Hashable {
             return "Codex / ChatGPT"
         case .antigravity:
             return "Antigravity"
+        case .gemini:
+            return "Gemini"
         case .cursor:
             return "Cursor"
         case .deepseekHarness:
@@ -72,7 +75,7 @@ enum AgentKind: String, CaseIterable, Codable, Hashable {
 
     var supportsHooks: Bool {
         switch self {
-        case .doubaoWork:
+        case .gemini, .doubaoWork:
             return false
         default:
             return true
@@ -97,6 +100,8 @@ enum AgentKind: String, CaseIterable, Codable, Hashable {
             return .codex
         case "antigravity", "agy":
             return .antigravity
+        case "gemini", "gemini-desktop", "geminidesktop", "gemini-app", "gemini-macos":
+            return .gemini
         case "cursor":
             return .cursor
         case "deepseek-harness", "deepseekharness", "deepseek", "dsh":

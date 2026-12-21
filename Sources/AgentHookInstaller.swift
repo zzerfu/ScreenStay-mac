@@ -66,8 +66,15 @@ final class AgentHookInstaller {
     }
 
     func configURL(for agent: AgentKind) -> URL {
-        configURLs(for: agent).first
-            ?? homeDirectory.appendingPathComponent("Library/Application Support/DoubaoWork/sdk_storage/log")
+        if let url = configURLs(for: agent).first {
+            return url
+        }
+        switch agent {
+        case .gemini:
+            return homeDirectory.appendingPathComponent("Library/Caches/com.google.GeminiMacOS/Logs")
+        default:
+            return homeDirectory.appendingPathComponent("Library/Application Support/DoubaoWork/sdk_storage/log")
+        }
     }
 
     func configURLs(for agent: AgentKind) -> [URL] {
@@ -78,6 +85,8 @@ final class AgentHookInstaller {
             return [homeDirectory.appendingPathComponent(".codex/hooks.json")]
         case .antigravity:
             return [homeDirectory.appendingPathComponent(".gemini/config/hooks.json")]
+        case .gemini:
+            return []
         case .cursor:
             return [homeDirectory.appendingPathComponent(".cursor/hooks.json")]
         case .deepseekHarness:
@@ -126,9 +135,7 @@ final class AgentHookInstaller {
         let logAvailable = hasSessionLogRoot(agent)
 
         if !agent.supportsHooks {
-            let logPath = homeDirectory
-                .appendingPathComponent("Library/Application Support/DoubaoWork/sdk_storage/log")
-                .path
+            let logPath = configURL(for: agent).path
             let description: String
             if logAvailable {
                 description = "日志监听中（零配置）"
@@ -226,7 +233,7 @@ final class AgentHookInstaller {
         guard agent.supportsHooks else {
             throw AgentInstallerError.unsupportedStructure(
                 path: configURL(for: agent).path,
-                detail: "豆包工作通过本地运行日志零配置监听，无需写入 Hook"
+                detail: "\(agent.displayName) 通过本地运行日志零配置监听，无需写入 Hook"
             )
         }
         let urls = configURLs(for: agent)
@@ -262,7 +269,7 @@ final class AgentHookInstaller {
                 ], timeoutSeconds: 5, path: url.path)
             case .zcode:
                 try installZCodeStyle(into: &root, path: url.path)
-            case .doubaoWork:
+            case .gemini, .doubaoWork:
                 break
             }
             prepared.append((url: url, root: root))
@@ -526,6 +533,10 @@ final class AgentHookInstaller {
         case .antigravity:
             return dirExists(".gemini/config") || dirExists(".gemini/antigravity")
                 || appExists(["Antigravity.app"]) || binaryExists(["agy"])
+        case .gemini:
+            return dirExists("Library/Caches/com.google.GeminiMacOS/Logs")
+                || dirExists("Library/Application Support/com.google.GeminiMacOS")
+                || appExists(["Gemini.app"])
         case .cursor:
             return dirExists(".cursor") || appExists(["Cursor.app"])
                 || dirExists("Library/Application Support/Cursor")
@@ -583,6 +594,8 @@ final class AgentHookInstaller {
             ]
         case .qoder:
             relatives = [".qoder/projects", ".qoder-cn/projects"]
+        case .gemini:
+            relatives = ["Library/Caches/com.google.GeminiMacOS/Logs"]
         case .doubaoWork:
             relatives = ["Library/Application Support/DoubaoWork/sdk_storage/log"]
         case .cursor, .workbuddy, .zcode:

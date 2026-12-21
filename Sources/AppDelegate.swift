@@ -370,7 +370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.target = self
             item.representedObject = status.agent.rawValue
             if !status.agent.supportsHooks {
-                item.toolTip = "零配置日志监听：\(status.configPath)"
+                item.toolTip = status.sessionLogAvailable ? "已接入" : "未检测到"
                 item.isEnabled = status.detected || status.sessionLogAvailable
                 item.state = status.sessionLogAvailable ? .on : .off
             } else {
@@ -529,19 +529,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let status = hookInstaller.status(for: agent)
         if !agent.supportsHooks {
-            showDoubaoWorkZeroConfigNoteAlert(logPath: status.configPath)
+            showZeroConfigAgentAlert(agent: agent, active: status.sessionLogAvailable)
             return
         }
         do {
             if status.hookInstalled && !status.hookNeedsRepair {
                 _ = try hookInstaller.uninstall(agent: agent)
             } else {
-                let result = try hookInstaller.install(agent: agent)
-                if let snippet = result.yamlSnippet {
-                    showDeepSeekSnippetAlert(configPath: result.configPath, snippet: snippet)
-                } else if agent == .trae {
-                    showTraeHookNoteAlert(configPath: result.configPath)
-                }
+                _ = try hookInstaller.install(agent: agent)
             }
             refreshMenu()
         } catch {
@@ -591,26 +586,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
-        if result.installed.isEmpty {
+        let installedAgents = Set(result.installed.map(\.agent))
+        let connectedAgents = AgentKind.allCases.filter { agent in
+            installedAgents.contains(agent)
+                || (!agent.supportsHooks && hookInstaller.hasSessionLogRoot(agent))
+        }
+
+        if connectedAgents.isEmpty {
             showAlert(
                 style: .informational,
                 title: "未检测到支持的 Agent",
-                message: "未在本机检测到需要写入 Hook 的 Agent；你仍可直接在子菜单中选择单项配置。"
-            )
-        } else if let dsh = result.installed.first(where: { $0.agent == .deepseekHarness }),
-                  let snippet = dsh.yamlSnippet {
-            let names = result.installed.map { $0.agent.displayName }.joined(separator: "、")
-            showDeepSeekSnippetAlert(
-                configPath: dsh.configPath,
-                snippet: snippet,
-                summaryPrefix: "已接入：\(names)\n\n"
+                message: "未在本机检测到可接入的 Agent。"
             )
         } else {
-            let names = result.installed.map { $0.agent.displayName }.joined(separator: "、")
+            let names = connectedAgents.map(\.displayName).joined(separator: "、")
             showAlert(
                 style: .informational,
-                title: "已完成 Agent Hook 接入",
-                message: "已写入以下 Agent 配置（原文件均已自动保留 .screenstay.bak 备份）：\n\(names)"
+                title: "已完成 Agent 接入",
+                message: "已接入：\n\(names)"
             )
         }
     }
@@ -702,57 +695,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
     }
 
-    private func showDeepSeekSnippetAlert(
-        configPath: String,
-        snippet: String,
-        summaryPrefix: String = ""
-    ) {
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = "DeepSeek Harness Hook 已生成"
-        alert.informativeText = """
-        \(summaryPrefix)ScreenStay 已默认通过 ~/.dsh/sessions/ 零配置监听 DeepSeek Harness。
-        如需更精确的 Hook 事件，已生成独立配置文件：
-        \(configPath)
-
-        请将以下片段添加到对应 profile 的 cordis.patch.yml：
-        \(snippet)
-        """
-        alert.addButton(withTitle: "复制 YAML 片段")
-        alert.addButton(withTitle: "好")
-        if alert.runModal() == .alertFirstButtonReturn {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(snippet, forType: .string)
+    private func showZeroConfigAgentAlert(agent: AgentKind, active: Bool) {
+        if active {
+            showAlert(
+                style: .informational,
+                title: "Agent 接入状态",
+                message: "已接入：\(agent.displayName)"
+            )
+        } else {
+            showAlert(
+                style: .informational,
+                title: agent.displayName,
+                message: "暂未检测到运行数据。"
+            )
         }
-    }
-
-    private func showTraeHookNoteAlert(configPath: String) {
-        showAlert(
-            style: .informational,
-            title: "Trae Hook 已写入",
-            message: """
-            ScreenStay 已默认通过 Trae 本地运行日志零配置监听任务状态，无需额外配置即可触发防熄屏。
-
-            已同时将 Hook 配置写入：
-            \(configPath)
-
-            如需启用 Trae 原生 Hook 通道以获得更精确的用户等待/立即结束信号，请在 Trae 中打开「设置 → Hooks → 全局」开关（默认关闭）。
-            """
-        )
-    }
-
-    private func showDoubaoWorkZeroConfigNoteAlert(logPath: String) {
-        showAlert(
-            style: .informational,
-            title: "豆包工作零配置检测",
-            message: """
-            豆包工作已通过本地运行日志零配置检测任务状态，无需修改任何配置文件即可在执行任务时自动防熄屏，任务结束后自动释放。
-
-            监听日志目录：
-            \(logPath)
-            """
-        )
     }
 
     private func showAlert(style: NSAlert.Style, title: String, message: String) {

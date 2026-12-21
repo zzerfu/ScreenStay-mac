@@ -2,20 +2,21 @@
 
 本文件记录 ScreenStay 从 1.0.0 到当前版本的变更。
 
-[使用说明](README.md) · [下载 1.3.5 DMG](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.5/ScreenStay-1.3.5.dmg) · [下载 1.3.5 ZIP](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.5/ScreenStay-1.3.5.zip)
+[使用说明](README.md) · [下载 1.3.6 DMG](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.6/ScreenStay-1.3.6.dmg) · [下载 1.3.6 ZIP](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.6/ScreenStay-1.3.6.zip)
 
 | 项目 | 内容 |
 | --- | --- |
-| 当前版本 | **1.3.5**（Build 14） |
+| 当前版本 | **1.3.6**（Build 16） |
 | 适用系统 | macOS 13 及以上 |
 | 架构 | Apple Silicon（arm64）+ Intel（x86_64） |
-| 最新变化 | 新增 ZCode 任务检测与 Hook 接入（共 10 个 Agent），构建号自动递增并在版本信息中显示 Build 号 |
+| 最新变化 | 新增 Gemini 桌面端本地文件/命令处理零配置监听（共 11 个 Agent），调整菜单排序，精简接入提示 |
 
-> **建议：** 所有旧版本用户直接升级到 1.3.5。升级不会清除总开关、严格模式或登录项设置。
+> **建议：** 所有旧版本用户直接升级到 1.3.6。升级不会清除总开关、严格模式或登录项设置。
 
 ## 目录
 
 - [版本总览](#版本总览)
+- [1.3.6](#136---2026-12-21)
 - [1.3.5](#135---2026-12-16)
 - [1.3.4](#134---2026-12-13)
 - [1.3.3](#133---2026-12-06)
@@ -35,6 +36,7 @@
 
 | 版本 | 日期 | 类型 | 摘要 |
 | --- | --- | --- | --- |
+| [1.3.6](#136---2026-12-21) | 2026-12-21 | 功能 | 新增 Gemini 桌面端本地文件/命令处理零配置监听（共 11 个 Agent），调整菜单排序，精简接入提示 |
 | [1.3.5](#135---2026-12-16) | 2026-12-16 | 功能 | 新增 ZCode 任务检测与 Hook 接入（共 10 个 Agent），构建号自动递增 |
 | [1.3.4](#134---2026-12-13) | 2026-12-13 | 功能 | 新增 Qoder / Qoder CN 任务检测与 Hook 接入，关于页面显示 1.3.4 |
 | [1.3.3](#133---2026-12-06) | 2026-12-06 | 功能 | 新增豆包工作零配置检测与 Claude 桌面端监听，移除 Gemini CLI |
@@ -47,6 +49,23 @@
 | [1.2.0](#120---2026-11-04) | 2026-11-04 | 功能 | 新增“仅系统媒体播放时触发”严格模式开关 |
 | [1.1.0](#110---2026-11-03) | 2026-11-03 | 功能 | 右键菜单显示其他影响熄屏的应用 |
 | [1.0.0](#100---2026-11-03) | 2026-11-03 | 首发 | 菜单栏开关、媒体播放检测、防熄屏、开机自启 |
+
+---
+
+## 1.3.6 - 2026-12-21
+
+**版本号：** `CFBundleShortVersionString = 1.3.6`，`CFBundleVersion = 16`
+
+### 新增
+
+- **Gemini 桌面端本地任务零配置监听**：通过 FSEvents + vnode 监控 `~/Library/Caches/com.google.GeminiMacOS/Logs/diagnostic*.log`（忽略 `launcher*.log`），绑定 `com.google.GeminiMacOS` 进程 PID，仅在本地文件/命令工具调用时触发防熄屏，纯云端对话不会触发或误报。
+- **诊断与自检覆盖**：`--selftest-agents` 增加 Gemini 零配置检测/无副作用校验、11 项菜单顺序校验、日志解析单测（云端事件忽略与本地工具事件触发）、协调器 ASCII 原因校验及实时 FSEvents 触发/释放测试。
+
+### 变更
+
+- **菜单排序调整**：按「海外产品在上 → 国内产品其次 → 纯汉字在最底部」排列，新增 `Gemini` 并紧跟在 `Antigravity` 下方。
+- **精简 Agent 接入提示**：一键接入与单项接入提示仅展示已接入哪些 Agent，不再弹出配置文件路径、`.screenstay.bak` 备份、YAML 片段或写入方式说明；同时泛化零配置 Agent 状态与 tooltip 文案。
+- **Agent 数量更新**：README 与自检文案同步为 11 个主流 Agent。
 
 ---
 
@@ -352,7 +371,7 @@ PreventUserIdleSystemSleep named: "ScreenStay: media is playing"
 
 ## 升级建议
 
-- 从任意旧版本升级：请使用 **1.3.5**。
+- 从任意旧版本升级：请使用 **1.3.6**。
 - 如果之前注册过开机自启，移动 App 到 `/Applications` 后，建议在右键菜单中关闭再重新打开一次“开机自动启动”。
 - 升级不会清除已有偏好设置（总开关、严格模式、登录项状态）。
 
@@ -361,11 +380,11 @@ PreventUserIdleSystemSleep named: "ScreenStay: media is playing"
 版本号遵循 `主版本.次版本.修订号`：
 
 - **次版本**（1.3.0）：新增功能或行为变化。
-- **修订号**（1.3.5）：新增接入方式或修复、兼容性改进，不改变主要交互。
-- `CFBundleVersion` 每次构建递增，当前为 `14`。
+- **修订号**（1.3.6）：新增接入方式或修复、兼容性改进，不改变主要交互。
+- `CFBundleVersion` 每次构建递增，当前为 `16`。
 
 ## 相关链接
 
 - [使用说明 Markdown](README.md)
-- [下载最新 DMG](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.5/ScreenStay-1.3.5.dmg)
-- [下载最新 ZIP](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.5/ScreenStay-1.3.5.zip)
+- [下载最新 DMG](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.6/ScreenStay-1.3.6.dmg)
+- [下载最新 ZIP](https://github.com/zzerfu/ScreenStay-mac/releases/download/v1.3.6/ScreenStay-1.3.6.zip)
